@@ -8,7 +8,7 @@
 import { parseGraph6 } from './graph6'
 import { minRankByGraph6 } from './max-nullity-data'
 import { toPlainAdjacencyRows } from './matrix-utils'
-import { findMinimumForcingSets, getVariant, normalizeParams } from './engine/index'
+import { findMinimalForts, findMinimumForcingSets, getVariant, normalizeParams } from './engine/index'
 
 export class CancellationError extends Error {
   constructor(message = 'Computation cancelled') {
@@ -100,8 +100,16 @@ export const computeMaximumNullityResult = ({ adjacencyData: rawAdjacencyData, g
   const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
   const nodeCount = adjacencyData.length
   const lookupKey = nodeCount <= MAXIMUM_NULLITY_MAX_VERTICES ? findMinimumRankLookupKey(adjacencyData) : graph6String
+  // Outside the table the answer is "not available", which is a result, not
+  // a failure.
   if (!(lookupKey in minRankByGraph6)) {
-    throw new Error(`Maximum nullity is only available for connected graphs on at most ${ MAXIMUM_NULLITY_MAX_VERTICES } vertices (from the hunnellm/maximum-nullity table).`)
+    return {
+      label: 'Maximum nullity',
+      value: null,
+      unavailableReason: nodeCount > MAXIMUM_NULLITY_MAX_VERTICES
+        ? `The table covers graphs on at most ${ MAXIMUM_NULLITY_MAX_VERTICES } vertices; this graph has ${ nodeCount }.`
+        : 'This graph is not in the table.',
+    }
   }
   return {
     label: 'Maximum nullity',
@@ -126,4 +134,19 @@ export const computeVariantResult = ({
   const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
   const poll = createWorkPoller(checkCancelled)
   return findMinimumForcingSets(adjacencyData, variant, normalizeParams(variant, params), { poll, onProgress, maxStoredSets })
+}
+
+/**
+ * Minimal forts and the fort number for a variant; see findMinimalForts.
+ * Variants without a fort definition give { defined: false }.
+ */
+export const computeFortsResult = ({
+  adjacencyData: rawAdjacencyData,
+  variant,
+  params = {},
+  checkCancelled = () => false,
+}) => {
+  getVariant(variant)
+  const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
+  return findMinimalForts(adjacencyData, variant, params, { poll: createWorkPoller(checkCancelled) })
 }

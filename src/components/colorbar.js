@@ -161,22 +161,24 @@ export const Colorbar = () => {
           </Stack>
 
           <Stack spacing={ 1.5 } direction="row" alignItems="center" flexWrap="wrap">
-            <Tooltip title={ forcing.variant.description } placement="top">
-              <TextField
-                select
-                label="Variant"
-                size="small"
-                value={ forcing.variantId }
-                onChange={ event => forcing.setVariantId(event.target.value) }
-                sx={{ minWidth: 230 }}
-              >
-                {
-                  forcing.variants.map(variant => (
-                    <MenuItem key={ variant.id } value={ variant.id }>{ variant.label }</MenuItem>
-                  ))
-                }
-              </TextField>
-            </Tooltip>
+            {/* The description sits under the field, not in a tooltip, so it
+                never covers the open menu. */}
+            <TextField
+              select
+              label="Variant"
+              size="small"
+              value={ forcing.variantId }
+              onChange={ event => forcing.setVariantId(event.target.value) }
+              helperText={ forcing.variant.description }
+              FormHelperTextProps={{ sx: { maxWidth: 260 } }}
+              sx={{ minWidth: 230 }}
+            >
+              {
+                forcing.variants.map(variant => (
+                  <MenuItem key={ variant.id } value={ variant.id }>{ variant.label }</MenuItem>
+                ))
+              }
+            </TextField>
             <ParamInputs forcing={ forcing } />
           </Stack>
 

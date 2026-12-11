@@ -11,6 +11,7 @@ export const COMPUTE_STATUS = {
 // Operations of src/lib/forcing-analysis-worker.js.
 export const COMPUTE_OPERATIONS = {
   VARIANT: 'variant',
+  FORTS: 'forts',
   MAXIMUM_NULLITY: 'maximum-nullity',
 }
 
