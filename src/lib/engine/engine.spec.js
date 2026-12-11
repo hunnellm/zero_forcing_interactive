@@ -9,6 +9,14 @@ import {
   normalizeParams,
   orbitOfSet,
   RULES,
+  allowedForces,
+  applyChosenForce,
+  completingOrder,
+  coloredVerticesOf,
+  isFullyColored,
+  startProcess,
+  stepProcess,
+  vertexWeights,
 } from './index'
 import { loopedZeroForcingNumber, buildAdjacencyMasks, maskFromVertices } from '../forcing/compute-core'
 
@@ -410,5 +418,88 @@ describe('computeVariantResult (worker entry point)', () => {
     expect(result.number).toBeGreaterThan(0)
     expect(progress.length).toBeGreaterThan(0)
     expect(progress[progress.length - 1].found).toBe(result.totalSets)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Step-through helpers
+// ---------------------------------------------------------------------------
+
+const runToEnd = (graph, variant, params, set) => {
+  let state = startProcess(graph, variant, params, set)
+  for (let i = 0; i < 1000; i += 1) {
+    const { forces, state: next } = stepProcess(graph, variant, params, state)
+    if (forces.length === 0) return state
+    state = next
+  }
+  throw new Error('did not stop')
+}
+
+describe('step-through helpers', () => {
+  it('stepping a set to the end agrees with isForcingSet for every round-based rule', () => {
+    const roundBased = VARIANTS.filter(v => !v.sequential).map(v => v.id)
+    for (const rows of randomGraphs(15, 51, 3, 7)) {
+      const graph = makeGraph(rows)
+      for (const variant of roundBased) {
+        const params = normalizeParams(variant, { loopedVertices: [0] })
+        for (const set of subsetsOf(rows.length)) {
+          const done = isFullyColored(runToEnd(graph, variant, params, set))
+          // Fault tolerance is a property of the set, not of the process.
+          const expected = variant === 'fault-tolerant'
+            ? RULES.standard.isForcingSet(graph, set, params)
+            : RULES[variant].isForcingSet(graph, set, params)
+          expect(done).toBe(expected)
+        }
+      }
+    }
+  })
+
+  it('power domination colors the closed neighborhood on the first step', () => {
+    const graph = makeGraph(path(7))
+    const state = startProcess(graph, 'power-domination', {}, [3])
+    const { forces, state: next } = stepProcess(graph, 'power-domination', {}, state)
+    expect(forces.map(([, x]) => x).sort()).toEqual([2, 4])
+    expect([...coloredVerticesOf(next)].sort()).toEqual([2, 3, 4])
+  })
+
+  it('shows transmission weights and bounded chain weights on colored vertices', () => {
+    const graph = makeGraph(path(3))
+    let state = startProcess(graph, 'transmission', { alpha: 0.5, beta: 0.5 }, [0])
+    state = stepProcess(graph, 'transmission', { alpha: 0.5, beta: 0.5 }, state).state
+    expect(vertexWeights('transmission', state)).toEqual([1, 0.5, 0])
+    let chain = startProcess(graph, 'bounded-chain-simultaneous', { r: 3 }, [0])
+    chain = stepProcess(graph, 'bounded-chain-simultaneous', { r: 3 }, chain).state
+    expect(vertexWeights('bounded-chain-simultaneous', chain)).toEqual([3, 2, null])
+    expect(vertexWeights('standard', chain)).toBeNull()
+  })
+
+  it('a chosen sequential force gives its target one less than the forcing weight', () => {
+    const graph = makeGraph(path(4))
+    const params = { r: 3 }
+    const state = startProcess(graph, 'bounded-chain-sequential', params, [0, 3])
+    const forces = allowedForces(graph, 'bounded-chain-sequential', params, state)
+    expect(forces).toEqual([[0, 1], [3, 2]])
+    const next = applyChosenForce(graph, 'bounded-chain-sequential', params, state, [3, 2])
+    expect(vertexWeights('bounded-chain-sequential', next)).toEqual([3, null, 2, 3])
+  })
+
+  it('the completing order for the sequential rule really colors every vertex', () => {
+    const params = { r: 3 }
+    for (const rows of randomGraphs(30, 61, 3, 7)) {
+      const graph = makeGraph(rows)
+      for (const set of subsetsOf(rows.length)) {
+        const start = startProcess(graph, 'bounded-chain-sequential', params, set)
+        const order = completingOrder(graph, 'bounded-chain-sequential', params, start)
+        expect(order !== null).toBe(referenceSequential(rows, set, 3))
+        if (!order) continue
+        let state = start
+        for (const force of order) {
+          const allowed = allowedForces(graph, 'bounded-chain-sequential', params, state)
+          expect(allowed).toContainEqual(force)
+          state = applyChosenForce(graph, 'bounded-chain-sequential', params, state, force)
+        }
+        expect(isFullyColored(state)).toBe(true)
+      }
+    }
   })
 })

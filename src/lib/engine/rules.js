@@ -501,7 +501,10 @@ export class SearchLimitError extends Error {
 
 const SEQUENTIAL_STATE_LIMIT = 200000
 
-const sequentialSearch = (graph, initialSet, params, poll) => {
+// Returns a list of forces that colors every vertex starting from `start`,
+// or null when no order of forces does. Used both to decide whether a set is
+// a sequential forcing set and to play out a completing order in the UI.
+const sequentialSearch = (graph, start, params, poll) => {
   const { n, nbrs } = graph
   const r = params.r
   const failed = new Set()
@@ -518,7 +521,7 @@ const sequentialSearch = (graph, initialSet, params, poll) => {
     return bound
   }
 
-  const settle = state => {
+  const settle = (state, path) => {
     let current = state
     for (;;) {
       const { best, from } = boundedActive(graph, current)
@@ -526,6 +529,7 @@ const sequentialSearch = (graph, initialSet, params, poll) => {
       for (let x = 0; x < n; x += 1) {
         if (from[x] === -1) continue
         if (best[x] >= upperBound(current, x)) {
+          path.push([from[x], x])
           current = boundedApplyForce(graph, current, [from[x], x])
           applied = true
           break
@@ -541,21 +545,29 @@ const sequentialSearch = (graph, initialSet, params, poll) => {
     if (visited > SEQUENTIAL_STATE_LIMIT) {
       throw new SearchLimitError('The sequential bounded chain rule needs too large a search on this graph.')
     }
-    const state = settle(rawState)
-    if (allColored(state.colored)) return true
+    const path = []
+    const state = settle(rawState, path)
+    if (allColored(state.colored)) return path
     const key = state.weights.join(',')
-    if (failed.has(key)) return false
+    if (failed.has(key)) return null
     const { from } = boundedActive(graph, state)
     for (let x = 0; x < n; x += 1) {
       if (from[x] === -1) continue
-      if (search(boundedApplyForce(graph, state, [from[x], x]))) return true
+      const rest = search(boundedApplyForce(graph, state, [from[x], x]))
+      if (rest) return [...path, [from[x], x], ...rest]
     }
     failed.add(key)
-    return false
+    return null
   }
 
-  return search(boundedInit(graph, initialSet, params))
+  return search(start)
 }
+
+/**
+ * A completing order of forces for the sequential bounded chain rule from
+ * the given state, or null if there is none.
+ */
+export const findSequentialOrder = (graph, state, params, poll = noop) => sequentialSearch(graph, state, params, poll)
 
 const boundedChainSequential = {
   init: boundedInit,
@@ -571,7 +583,7 @@ const boundedChainSequential = {
   isForcingSet(graph, initialSet, params, poll = noop) {
     if (!allColored(kForcingClosure(graph, initialSet, 1, poll))) return false
     if (boundedChainSimultaneous.isForcingSet(graph, initialSet, params, poll)) return true
-    return sequentialSearch(graph, initialSet, params, poll)
+    return sequentialSearch(graph, boundedInit(graph, initialSet, params), params, poll) !== null
   },
 }
 

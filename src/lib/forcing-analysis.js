@@ -5,12 +5,10 @@
  * Forcing numbers and minimum forcing sets come from the variant engine in
  * src/lib/engine; maximum nullity comes from a lookup table.
  */
-import { clampParameter } from './forcing'
 import { parseGraph6 } from './graph6'
 import { minRankByGraph6 } from './max-nullity-data'
 import { toPlainAdjacencyRows } from './matrix-utils'
-import { MAX_DISPLAYED_MINIMUM_SETS, NUMBER_VARIANTS, SET_VARIANTS } from './forcing-analysis-shared'
-import { findMinimumForcingSets, forcingNumber, getVariant } from './engine/index'
+import { findMinimumForcingSets, getVariant, normalizeParams } from './engine/index'
 
 export class CancellationError extends Error {
   constructor(message = 'Computation cancelled') {
@@ -18,8 +16,6 @@ export class CancellationError extends Error {
     this.name = 'CancellationError'
   }
 }
-
-const normalizeNumericParameter = value => Number(clampParameter(value, 1).toFixed(6))
 
 const createWorkPoller = checkCancelled => () => {
   if (checkCancelled()) {
@@ -98,89 +94,25 @@ const findMinimumRankLookupKey = adjacencyData => {
 // Results for the Analysis panel
 // ---------------------------------------------------------------------------
 
-export const computeNumberResult = ({
-  adjacencyData: rawAdjacencyData,
-  graph6String,
-  variant,
-  alpha = 1,
-  beta = 1,
-  checkCancelled = () => false,
-}) => {
+export const MAXIMUM_NULLITY_MAX_VERTICES = 8
+
+export const computeMaximumNullityResult = ({ adjacencyData: rawAdjacencyData, graph6String }) => {
   const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
-  const poll = createWorkPoller(checkCancelled)
   const nodeCount = adjacencyData.length
-
-  if (variant === NUMBER_VARIANTS.FAULT_TOLERANT) {
-    return {
-      variant,
-      label: 'Fault-tolerant forcing number',
-      value: forcingNumber(adjacencyData, 'fault-tolerant', { faults: 1 }, { poll }),
-    }
+  const lookupKey = nodeCount <= MAXIMUM_NULLITY_MAX_VERTICES ? findMinimumRankLookupKey(adjacencyData) : graph6String
+  if (!(lookupKey in minRankByGraph6)) {
+    throw new Error(`Maximum nullity is only available for connected graphs on at most ${ MAXIMUM_NULLITY_MAX_VERTICES } vertices (from the hunnellm/maximum-nullity table).`)
   }
-
-  if (variant === NUMBER_VARIANTS.PROPORTIONAL) {
-    const normalizedAlpha = normalizeNumericParameter(alpha)
-    const normalizedBeta = normalizeNumericParameter(beta)
-    return {
-      variant,
-      alpha: normalizedAlpha,
-      beta: normalizedBeta,
-      label: 'Transmission forcing number',
-      value: forcingNumber(adjacencyData, 'transmission', { alpha: normalizedAlpha, beta: normalizedBeta }, { poll }),
-    }
-  }
-
-  if (variant === NUMBER_VARIANTS.MAXIMUM_NULLITY) {
-    const lookupKey = nodeCount <= 8 ? findMinimumRankLookupKey(adjacencyData) : graph6String
-    if (!(lookupKey in minRankByGraph6)) {
-      throw new Error('Maximum-nullity lookup is unavailable for this graph. This app currently uses the exact graph6 lookup from hunnellm/maximum-nullity for graphs on at most 8 vertices.')
-    }
-    return {
-      variant,
-      label: 'Maximum nullity',
-      value: nodeCount - minRankByGraph6[lookupKey],
-    }
-  }
-
-  throw new Error(`Unsupported number variant: ${variant}`)
-}
-
-const SET_VARIANT_ENGINE = {
-  [SET_VARIANTS.STANDARD]: { id: 'standard', params: {}, label: 'Minimum forcing sets up to graph automorphism' },
-  [SET_VARIANTS.PSD]: { id: 'psd', params: {}, label: 'Minimum PSD forcing sets up to graph automorphism' },
-  [SET_VARIANTS.FAULT_TOLERANT]: { id: 'fault-tolerant', params: { faults: 1 }, label: 'Minimum fault-tolerant forcing sets up to graph automorphism' },
-}
-
-export const computeSetsResult = ({
-  adjacencyData: rawAdjacencyData,
-  variant,
-  cap = MAX_DISPLAYED_MINIMUM_SETS,
-  checkCancelled = () => false,
-}) => {
-  const engineVariant = SET_VARIANT_ENGINE[variant]
-  if (!engineVariant) throw new Error(`Unsupported minimum-set variant: ${variant}`)
-
-  const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
-  const poll = createWorkPoller(checkCancelled)
-  const result = findMinimumForcingSets(adjacencyData, engineVariant.id, engineVariant.params, { poll })
-  const representatives = result.orbits.map(orbit => orbit.representative)
-
   return {
-    variant,
-    label: engineVariant.label,
-    number: result.number,
-    sets: representatives.slice(0, Math.max(0, cap)),
-    truncated: representatives.length > cap || result.truncated,
-    orbitCount: result.orbits.length,
-    totalSets: result.totalSets,
-    automorphismGroupOrder: result.automorphismGroupOrder,
+    label: 'Maximum nullity',
+    value: nodeCount - minRankByGraph6[lookupKey],
   }
 }
 
 /**
- * Full result for any variant in src/lib/engine/variants.js: every minimum
- * forcing set, grouped into orbits under the graph's automorphisms. Used by
- * the variant dropdown; see findMinimumForcingSets for the result shape.
+ * Every minimum forcing set for a variant in src/lib/engine/variants.js,
+ * grouped into orbits under the graph's automorphisms. See
+ * findMinimumForcingSets for the result shape.
  */
 export const computeVariantResult = ({
   adjacencyData: rawAdjacencyData,
@@ -193,5 +125,5 @@ export const computeVariantResult = ({
   getVariant(variant)
   const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
   const poll = createWorkPoller(checkCancelled)
-  return findMinimumForcingSets(adjacencyData, variant, params, { poll, onProgress, maxStoredSets })
+  return findMinimumForcingSets(adjacencyData, variant, normalizeParams(variant, params), { poll, onProgress, maxStoredSets })
 }

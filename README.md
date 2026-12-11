@@ -7,84 +7,82 @@ This application aims to be an interface to allow the creation of and interactio
 ## Coloring interaction
 
 Click nodes to color or uncolor them. Hold **CTRL / ⌘** while clicking to also toggle all
-neighbors of the clicked node.
+neighbors of the clicked node. **Shift-click** a node to add or remove a loop on it (used by the
+looped variant and the forts card).
 
-### Step Forward / Step Back
+## Variants
 
-- **Mode selector** — choose **Zero Forcing**, **PSD Zero Forcing**, or **Transmission Forcing**.
-- **STEP** — applies one iteration of the selected forcing rule to the current colored set.
-- **Step Back (⏮)** — undoes the last STEP, restoring the previous coloring state. Multiple steps
-  can be undone in sequence.
-- **Reset (↩)** — clears all colored nodes and the full step history at once.
+The **Variant** dropdown above the canvas picks the forcing rule. The same choice drives the
+step-through controls and the **Forcing number and minimum sets** card, so what you step through
+is always the rule that was analyzed.
 
-In **Transmission Forcing**, each initially filled vertex starts at weight `1` and unfilled
-vertices start at `0`. Eligible filled vertices transmit `alpha * current_weight` to their
-eligible unfilled neighbor each step (same forcing eligibility as zero forcing), and a vertex
-becomes filled once its weight is at least `beta`. Both `alpha` and `beta` are user
-inputs constrained to `[0, 1]`.
+| Variant | Parameters |
+| --- | --- |
+| Zero forcing | |
+| PSD zero forcing | |
+| Skew zero forcing | |
+| Looped zero forcing (loops from shift-click) | |
+| k-forcing | k |
+| Power domination | |
+| Transmission forcing | α (transmit fraction), β (fill threshold) |
+| Fault-tolerant zero forcing | k (number of faults) |
+| Bounded chain, simultaneous | r (chain length bound) |
+| Bounded chain, sequential | r (chain length bound) |
+
+Hover the dropdown to see a one-line description of the selected rule. Out-of-range parameter
+values are clamped, and the field says which value is used.
+
+### Stepping
+
+- **Step** applies one round of the rule. For **Bounded chain, sequential**, forces happen one at a
+  time, so **Step** opens a menu of the forces available now and you pick one.
+- **Play / Pause** repeats steps until nothing changes. For the sequential rule, Play first finds
+  an order of forces that colors every vertex from the current state, then plays it.
+- **Step back** undoes the last step, and **Reset** clears the coloring and the history.
+- Editing the coloring by hand restarts the process from the new coloring.
+- The edges used by the last step are highlighted. Weighted rules (transmission and the bounded
+  chain rules) show each vertex's weight next to its label.
 
 ## On-demand computation
 
-The right-side **Analysis** panel now holds the two separate on-demand computation flows, leaving
-the canvas toolbar focused on drawing and coloring actions. The panel can be collapsed, resized on
-wider screens, and reopens with its last saved width.
+The right-side **Analysis** panel holds three cards. Each card shows its status, a **Stale**
+marker when the graph or variant changed after the result was computed, the elapsed time, and a
+**Compute** / **Cancel** button. Results are cached for the session by graph, variant and
+parameters.
 
-- **Compute value** — computes the selected invariant only when clicked. The available
-  value variants are **fault-tolerant**, **ProportionalZeroForcing**, and
-  **maximum-nullity**.
-- **Compute minimum sets** — computes minimum forcing sets for the selected
-  **standard** or **psd** variant, reduced to one representative from each orbit under
-  the automorphism group of the current graph.
+All computations run in your browser in a background Web Worker, so the page stays responsive and
+no server is needed.
 
-Each analysis flow is shown as a compact accordion card. Card headers always expose the selected
-variant, status, stale marker, elapsed runtime, and the current **Compute** / **Cancel** action.
-Expand a card only when you need the detailed result body.
+### Forcing number and minimum sets
 
-While a computation is running the app shows a spinner, elapsed time, and a **Cancel** button.
-Results are cached for the current browser session by graph and selected variant, so re-running an
-unchanged computation reuses the cached result.
+Computes the forcing number of the selected variant and every minimum forcing set, grouped into
+orbits under the automorphism group of the graph.
 
-For **maximum-nullity**, the current app uses the exact graph6 lookup from
-`hunnellm/maximum-nullity`, so this computation is available for graphs on at most
-8 vertices.
+- **Previous / Next** step through one representative per orbit (`Orbit i of N`, with the orbit's
+  size). The active set is highlighted on the graph.
+- Turn on **Step through the whole orbit** to step through every set in the current orbit.
+- **Load** colors the active set on the graph, and **Load and play** also plays the rule from it.
+- The card shows the order of the automorphism group. If the search stores too many sets, it says
+  how many were found and how many are shown.
 
-If the graph or selected variant changes after a computation finishes, the old result remains
-visible with a **Stale** badge until you recompute it.
+These searches are exponential. Above 24 vertices the card asks before it starts, with an estimate
+of how many sets the search may check. While it runs, a progress bar shows the set size being
+checked and how many sets have been tried, and **Cancel** stops it.
 
-### Looped forcing & fort analysis (runs in your browser)
+### Maximum nullity
 
-A third accordion card, **Looped forcing & fort analysis**, exposes the advanced zero forcing
-algorithms from [`hunnellm/enhanced-zf`](https://github.com/hunnellm/enhanced-zf):
+Uses the exact graph6 lookup from `hunnellm/maximum-nullity`, so it is available for connected
+graphs on at most 8 vertices.
 
-- **looped forcing** — the looped zero forcing number and minimum sets for a chosen loop
-  configuration.
-- **maximum looped** — the maximum looped zero forcing number over every possible loop
-  configuration.
-- **loop forts** — all loop forts and inclusion-minimal loop forts for a chosen loop
-  configuration.
+### Forts and blocking sets (advanced)
+
+Exposes the fort algorithms from [`hunnellm/enhanced-zf`](https://github.com/hunnellm/enhanced-zf):
+
+- **loop forts** — all loop forts and inclusion-minimal loop forts for the current loops.
 - **blocking sets** — the loop blocking number and minimum loop blocking sets.
+- **maximum looped** — the maximum looped zero forcing number over every loop configuration.
 
-Use the vertex checkboxes to choose which vertices carry a loop (not shown for **maximum
-looped**, which searches over all configurations). Looped vertices are also highlighted on the
-graph with a thicker, distinctly-coloured border and a small loop glyph.
-
-These computations run **entirely in your browser** by default, in a background Web Worker (see
-[In-browser analysis](#in-browser-analysis) below) - no separate server process is required for
-normal use. They are exponential in the number of vertices, so the UI caps them at 20 vertices;
-the **Compute** button is disabled with an explanatory warning above that size, and an
-in-progress computation can be cancelled at any time. If a computation exceeds its in-browser
-time budget (or a worker isn't available in your browser), the app automatically falls back to
-the optional backend described in [Backend API](#backend-api); a warning is only shown if
-*neither* is available.
-
-### Minimum-set navigation
-
-- Use **Previous** / **Next** inside the expanded minimum-sets card to step through the displayed representative sets.
-- The app shows the current position as `Set i of N`.
-- The active representative set is highlighted on the graph and its vertex IDs are
-  listed textually below the controls.
-- To keep the UI responsive, the app currently displays at most **50** representative
-  sets per computation and shows a warning when truncation occurs.
+Loops come from shift-clicking vertices on the graph. These computations are capped at 20 vertices.
 
 ## Draw Graph Mode
 
@@ -108,71 +106,20 @@ inspected or exported via the **Generate Graph** tab in the right-side panel.
 - Node 18.0.0
 - NPM 8.6.0
 
-Install dependencies with `npm i`. Start a local development server with `npm start`. That's it -
-looped forcing, maximum looped forcing, and fort/blocking-set analysis all run in-browser; no
-additional backend process is required for normal use (see below).
+Install dependencies with `npm i`. Start a local development server with `npm start`.
 
-## In-browser analysis
+## How the analysis runs
 
-Looped forcing, maximum looped forcing, loop forts, and loop blocking sets are computed
-client-side by default:
+- `src/lib/engine/` — one forcing engine for every variant: the variant registry
+  (`variants.js`), the rules (`rules.js`), step-through helpers (`stepping.js`), automorphisms
+  and orbits (`automorphisms.js`), and the minimum-set search (`minimum-sets.js`).
+- `src/lib/forcing/compute-core.js` — the fort, blocking-set and maximum looped algorithms, a JS
+  port of `python/loop_zf.py`.
+- `src/lib/forcing-analysis-worker.js` and `src/workers/forcing.worker.js` — Web Workers that run
+  the searches with progress and cooperative cancellation.
 
-- `src/lib/forcing/compute-core.js` — a pure, dependency-free JS port of the algorithms in
-  `python/loop_zf.py` (no Node/server-only APIs), directly unit-testable and shared between the
-  main thread and the worker below.
-- `src/workers/forcing.worker.js` — runs `compute-core.js` in a Web Worker so the UI stays
-  responsive, using a `{ id, op, payload }` → `{ id, ok, result | error }` message protocol with
-  cooperative cancellation and a per-request timeout (20s by default).
-- `src/lib/api.js` — the client used by the UI (`computeLoopedForcing`, etc.); it tries the
-  worker first and transparently falls back to the backend API described below if a worker is
-  unavailable, crashes, times out, or reports a computation error. Cancelling a computation (e.g.
-  navigating away or pressing **Cancel**) stops the worker cooperatively and never triggers a
-  backend fallback.
-
-These are exponential brute-force algorithms, so the same 20-vertex cap and cancellation UI
-apply regardless of which transport ends up handling a given request (see
-[Looped forcing & fort analysis](#looped-forcing--fort-analysis-runs-in-your-browser) above).
-
-Set `REACT_APP_FORCE_BACKEND=true` at build time (see `sample.env`) to always use the backend
-API instead of the in-browser worker - useful for debugging or verifying parity between the two
-implementations.
-
-## Backend API (optional)
-
-The backend is an optional fallback: a small Express server (`server.js`) that wraps a vendored,
-trimmed-down copy of the [`hunnellm/enhanced-zf`](https://github.com/hunnellm/enhanced-zf) Python
-library (`python/loop_zf.py`, invoked via `python/cli.py`) and exposes the same looped forcing /
-maximum looped forcing / loop fort / loop blocking-set computations over HTTP. The frontend only
-calls it when the in-browser worker is unavailable, fails, or times out (see
-[In-browser analysis](#in-browser-analysis) above) - most users never need to run it.
-
-Requires Python 3 (no third-party packages) on the `PATH` as `python3`.
-
-Start the backend with:
-
-```
-npm run server
-```
-
-It listens on port `5051` by default (override with the `FORCING_API_PORT` environment
-variable) and exposes:
-
-- `GET /api/forcing/health` — basic health check.
-- `POST /api/forcing/looped` — looped zero forcing number + minimum sets.
-- `POST /api/forcing/maximum-looped` — maximum looped zero forcing number over all loop
-  configurations.
-- `POST /api/forcing/forts` — loop forts and minimal loop forts.
-- `POST /api/forcing/blocking-sets` — loop blocking number and minimum blocking sets.
-
-Each `POST` endpoint accepts a JSON body with an `adjacencyMatrix` (square, symmetric, binary,
-at most 20 vertices) and, where applicable, a `loopedVertices` array of vertex indices; it
-returns `{ result, meta }` on success or `{ error }` on failure.
-
-During local development, run the backend (`npm run server`) alongside the frontend
-(`npm start`) if you want to exercise or force the fallback path; the webpack dev server proxies
-`/api` requests to the backend automatically. In production, set the `FORCING_API_BASE_URL`
-environment variable at build time to point the frontend at a separately deployed backend's base
-URL (leave unset for same-origin deployments, or if you don't intend to run a backend at all).
+The `python/` folder is no longer used by the app. It stays in the repository as the reference
+implementation that `compute-core.test.js` checks against (that test needs `python3`).
 
 ## Graph input
 
@@ -221,13 +168,16 @@ npm test
 ```
 
 Tests cover:
+- `src/lib/engine/engine.spec.js` (Vitest) — every variant against brute-force reference
+  implementations, automorphism orbits, the minimum-set search, and the step-through helpers
 - `src/lib/graph6.test.js` — graph6 string parser
-- `src/lib/matrix-utils.test.js` — adjacency-matrix mutation helpers (`addNodeToMatrix`, `addEdgeToMatrix`, `removeNodeFromMatrix`)
-- `src/lib/tikz.test.js` — TikZ export utility (color mapping, coordinate conversion, label escaping, output generation)
-- `src/components/analysis-panel-state.test.js` — persisted drawer state, responsive overlay rules, and accordion state helpers
-- `src/components/computation-panel.test.js` — compact analysis header status, stale, cancel, and elapsed metadata
-- `src/lib/forcing/compute-core.test.js` — in-browser looped forcing/maximum looped/fort/blocking-set algorithms, including parity with the `python/loop_zf.py` reference implementation, vertex-limit enforcement, and cancellation/timeout behavior
-- `src/workers/forcing.worker.test.js` — forcing Web Worker message protocol (success, unknown op, cancellation, timeout)
-- `src/lib/api.test.js` — frontend forcing API client: worker-first execution and backend fallback (unavailable/crashed/errored worker), `REACT_APP_FORCE_BACKEND`, and cancellation handling
-- `server.test.js` — backend request validation and `/api/forcing/*` endpoints (optional fallback path)
-- `src/index.test.js` — regression guard ensuring `src/index.js` imports the `regenerator-runtime` polyfill needed by async/await elsewhere in the app
+- `src/lib/matrix-utils.test.js` — adjacency-matrix mutation helpers
+- `src/lib/tikz.test.js` — TikZ export utility
+- `src/components/analysis-panel-state.test.js` — persisted drawer state and accordion helpers
+- `src/components/computation-panel.test.js` — card header status, summaries and progress text
+- `src/lib/forcing-analysis.test.js` — cache keys, maximum nullity and variant results
+- `src/lib/forcing/compute-core.test.js` — fort, blocking-set and maximum looped algorithms,
+  including parity with `python/loop_zf.py`
+- `src/workers/forcing.worker.test.js` — worker message protocol, cancellation and timeout
+- `src/lib/api.test.js` — the worker client: errors, cancellation, missing worker and crash recovery
+- `src/index.test.js` — guard that `src/index.js` imports the `regenerator-runtime` polyfill

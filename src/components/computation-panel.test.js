@@ -77,29 +77,37 @@ const success = panel.createAnalysisHeaderMeta({
 assert.strictEqual(success.statusChip.label, 'Success', 'Successful computations should surface a success chip in compact headers')
 assert.strictEqual(success.elapsedLabel, '2.0s', 'Successful computations should continue to show the elapsed runtime')
 
-// --- formatLoopAnalysisError: two-stage worker + backend fallback failures ---
-const combinedError = panel.formatLoopAnalysisError({
-  message: 'In-browser computation failed and backend fallback is unavailable.',
-  cause: {
-    workerError: { message: 'unknown op', cause: { code: 'protocol' } },
-    backendError: { message: 'Unable to reach the enhanced zero forcing backend.' },
-  },
-})
-
-assert.ok(
-  combinedError.startsWith('In-browser computation failed and backend fallback is unavailable.'),
-  'The combined worker+backend failure message should keep the clear primary text',
-)
-assert.ok(
-  combinedError.includes('unknown op') && combinedError.includes('protocol'),
-  'The combined failure message should append the worker error detail so users can distinguish failure causes',
-)
-
-// Plain (non two-stage) failures should be passed through unchanged.
+// --- formatLoopAnalysisError ---
 assert.strictEqual(
-  panel.formatLoopAnalysisError({ message: 'This graph has too many vertices.' }),
-  'This graph has too many vertices.',
-  'Errors without a worker cause should render as-is',
+  panel.formatLoopAnalysisError({ message: 'unknown op', cause: { code: 'protocol' } }),
+  'unknown op (protocol)',
+  'Worker error codes other than the generic one should be shown',
 )
+assert.strictEqual(
+  panel.formatLoopAnalysisError({ message: 'This graph has too many vertices.', cause: { code: 'error' } }),
+  'This graph has too many vertices.',
+  'Generic errors should render as-is',
+)
+assert.strictEqual(panel.formatLoopAnalysisError(null), 'Unable to compute the requested value.')
+
+// --- variant summaries and search progress ---
+const variants = loadModule('../lib/engine/variants.js')
+assert.strictEqual(panel.formatVariantSummary(variants.getVariant('standard'), {}), 'Zero forcing')
+assert.strictEqual(
+  panel.formatVariantSummary(variants.getVariant('transmission'), { alpha: 0.5, beta: 0.25 }),
+  'Transmission (α = 0.5, β = 0.25)',
+)
+assert.strictEqual(
+  panel.formatVariantSummary(variants.getVariant('looped'), { loopedVertices: [1, 2] }),
+  'Looped zero forcing',
+  'Loop configurations are shown on the graph, not in the summary',
+)
+assert.strictEqual(panel.describeSearchProgress(null), null)
+assert.strictEqual(panel.formatCount('2432902008176640000'), '2,432,902,008,176,640,000', 'Large group orders keep every digit')
+assert.strictEqual(panel.formatCount(1234), '1,234')
+const progress = panel.describeSearchProgress({ size: 3, checked: 1500, total: 6000, found: 0 })
+assert.strictEqual(progress.percent, 25)
+assert.strictEqual(progress.text, 'Checking sets of size 3: 1,500 of 6,000')
+assert.ok(panel.describeSearchProgress({ size: 3, checked: 10, total: 20, found: 2 }).text.endsWith('2 found so far'))
 
 console.log('computation panel tests passed')
