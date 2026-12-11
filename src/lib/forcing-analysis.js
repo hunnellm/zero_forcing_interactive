@@ -2,6 +2,7 @@
 import { clampParameter } from './forcing'
 import { parseGraph6 } from './graph6'
 import { minRankByGraph6 } from './max-nullity-data'
+import { toPlainAdjacencyRows } from './matrix-utils'
 import { MAX_DISPLAYED_MINIMUM_SETS, NUMBER_VARIANTS, SET_VARIANTS } from './forcing-analysis-shared'
 
 const toBigInt = value => BigInt(value)
@@ -181,9 +182,10 @@ const proportionalWeights = (adjacencyData, initialSet, alpha, beta, poll) => {
     for (let index = 0; index < currentFilled.length; index += 1) {
       poll()
       const vertex = currentFilled[index]
-      const unfilledNeighbors = adjacencyData[vertex]
-        .map((entry, neighbor) => entry === 1 ? neighbor : null)
-        .filter(neighbor => neighbor !== null && unfilledVertices.has(neighbor))
+      const unfilledNeighbors = []
+      adjacencyData[vertex].forEach((entry, neighbor) => {
+        if (entry === 1 && unfilledVertices.has(neighbor)) unfilledNeighbors.push(neighbor)
+      })
 
       if (unfilledNeighbors.length !== 1) continue
 
@@ -538,13 +540,14 @@ const findRepresentativeMinimumSets = (adjacencyData, variant, cap, poll) => {
 }
 
 export const computeNumberResult = ({
-  adjacencyData,
+  adjacencyData: rawAdjacencyData,
   graph6String,
   variant,
   alpha = 1,
   beta = 1,
   checkCancelled = () => false,
 }) => {
+  const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
   const poll = createWorkPoller(checkCancelled)
   const adjacencyMasks = buildAdjacencyMasks(adjacencyData)
   const nodeCount = adjacencyData.length
@@ -585,11 +588,12 @@ export const computeNumberResult = ({
 }
 
 export const computeSetsResult = ({
-  adjacencyData,
+  adjacencyData: rawAdjacencyData,
   variant,
   cap = MAX_DISPLAYED_MINIMUM_SETS,
   checkCancelled = () => false,
 }) => {
+  const adjacencyData = toPlainAdjacencyRows(rawAdjacencyData)
   const poll = createWorkPoller(checkCancelled)
 
   // Single explicit dispatch per SET_VARIANTS entry. Keeping this as one

@@ -11,6 +11,23 @@
  * @param {*} matrix - value to check
  * @returns {boolean}
  */
+/**
+ * Returns the rows of an adjacency matrix as plain arrays. ml-matrix keeps
+ * each row of `Matrix#data` as a Float64Array, and Float64Array#map coerces
+ * whatever the callback returns to a number (so `null` becomes 0), which
+ * silently breaks code written for plain arrays. Call this at every boundary
+ * where matrix rows leave React state (workers, the API client, compute
+ * helpers). Plain-array input is returned unchanged.
+ *
+ * @param {Array<ArrayLike<number>>} rows
+ * @returns {number[][]}
+ */
+export const toPlainAdjacencyRows = rows => (
+  Array.isArray(rows) && rows.every(Array.isArray)
+    ? rows
+    : Array.from(rows || [], row => Array.from(row))
+)
+
 export const isValidAdjacencyMatrix = matrix => {
   if (!Array.isArray(matrix)) return false
   const n = matrix.length
@@ -127,3 +144,36 @@ export const buildEdgeListFromMatrix = adjacencyMatrix => {
   })
   return edges
 }
+
+/**
+ * After vertex `removedIndex` is deleted from a graph, every higher vertex
+ * index moves down by one. Returns a new Set of vertex indices that follows
+ * that renumbering: `removedIndex` itself is dropped and larger indices are
+ * shifted down.
+ *
+ * @param {Iterable<number>} vertices
+ * @param {number} removedIndex
+ * @returns {Set<number>}
+ */
+export const remapVerticesAfterRemoval = (vertices, removedIndex) => {
+  const next = new Set()
+  for (const vertex of vertices) {
+    if (vertex === removedIndex) continue
+    next.add(vertex > removedIndex ? vertex - 1 : vertex)
+  }
+  return next
+}
+
+/**
+ * Same renumbering as remapVerticesAfterRemoval, for the graph view's node
+ * objects (which carry layout positions). Keeping each node's x/y with its
+ * new id stops the remaining vertices from jumping to their neighbour's
+ * position after a delete.
+ *
+ * @param {Array<{id: number}>} nodes
+ * @param {number} removedIndex
+ * @returns {Array<{id: number}>}
+ */
+export const remapNodesAfterRemoval = (nodes, removedIndex) => nodes
+  .filter(node => node.id !== removedIndex)
+  .map(node => (node.id > removedIndex ? { ...node, id: node.id - 1 } : node))

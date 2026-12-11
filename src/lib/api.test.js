@@ -248,6 +248,18 @@ async function main() {
     )
   })
 
+  // --- typed-array rows (ml-matrix Matrix#data) are accepted and sent as plain arrays ---
+  await withMockFetch(async (url, options) => {
+    const body = JSON.parse(options.body)
+    assert.deepStrictEqual(body.adjacencyMatrix, PATH_GRAPH)
+    return jsonResponse({ result: { number: 1, loopedVertices: [], sets: [[0]] } })
+  }, async () => {
+    registerForcingWorkerFactory(null)
+    const typedRows = PATH_GRAPH.map(row => Float64Array.from(row))
+    const response = await computeLoopedForcing({ adjacencyMatrix: typedRows, loopedVertices: [] })
+    assert.strictEqual(response.result.number, 1)
+  })
+
   registerForcingWorkerFactory(null)
 
   console.log('api.test.js: all tests passed')

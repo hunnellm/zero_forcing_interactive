@@ -138,12 +138,14 @@ export const Graph = ({ nodes, edges, height, width }) => {
       }
       return
     }
-    if (event.ctrlKey) {
+    // Ctrl-click on Windows/Linux, Cmd-click on macOS (where Ctrl-click is
+    // the context-menu gesture).
+    if (event.ctrlKey || event.metaKey) {
       graph.toggleNeighborhoodColor(node.id)
       return
     }
     graph.toggleNodeColor(node.id)
-  }, [graph.coloredNodes, graph.drawMode, graph.addEdge, graph.removeNode, drawSrcNode])
+  }, [graph.drawMode, graph.addEdge, graph.removeNode, graph.toggleNeighborhoodColor, graph.toggleNodeColor, drawSrcNode])
 
   const handleBackgroundClick = useCallback((event) => {
     if (!graph.drawMode) return
@@ -237,9 +239,14 @@ export const Graph = ({ nodes, edges, height, width }) => {
       return
     }
     const handleKeyPress = event => {
-      if (event.keyCode === 70) {
-        fgRef.current.zoomToFit(250)
-      }
+      if (event.key !== 'f' && event.key !== 'F') return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      // Don't hijack the key while someone is typing (graph6 box, alpha/beta
+      // fields, etc.).
+      const target = event.target
+      const tag = target?.tagName
+      if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      fgRef.current?.zoomToFit(250)
     }
     window.addEventListener('keydown', handleKeyPress)
     return () => window.removeEventListener('keydown', handleKeyPress)

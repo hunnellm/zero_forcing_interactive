@@ -235,4 +235,47 @@ assert.strictEqual(isValidAdjacencyMatrix(removeNodeFromMatrix([[0, 1, 0], [1], 
 // addEdgeToMatrix ignores out-of-bounds indices instead of throwing
 assert.deepStrictEqual(addEdgeToMatrix([[0, 1], [1, 0]], 0, 5), [[0, 1], [1, 0]])
 
+// The helpers below are loaded from the real module (rather than inlined
+// like the ones above) so the test can't drift from the source.
+const realMatrixUtils = (() => {
+  const fs = require('fs')
+  const path = require('path')
+  const babel = require('@babel/core')
+  const filename = path.resolve(__dirname, './matrix-utils.js')
+  const { code } = babel.transformSync(fs.readFileSync(filename, 'utf8'), {
+    presets: [['@babel/preset-env', { modules: 'commonjs' }]],
+    sourceType: 'module',
+    filename,
+  })
+  const moduleObject = { exports: {} }
+  new Function('require', 'module', 'exports', code)(require, moduleObject, moduleObject.exports)
+  return moduleObject.exports
+})()
+
+// toPlainAdjacencyRows copies ml-matrix's Float64Array rows into plain arrays
+const typedRows = [Float64Array.from([0, 1]), Float64Array.from([1, 0])]
+const plainRows = realMatrixUtils.toPlainAdjacencyRows(typedRows)
+assert.deepStrictEqual(plainRows, [[0, 1], [1, 0]])
+assert.ok(plainRows.every(Array.isArray))
+const alreadyPlain = [[0, 1], [1, 0]]
+assert.strictEqual(realMatrixUtils.toPlainAdjacencyRows(alreadyPlain), alreadyPlain, 'Plain rows are returned unchanged')
+
+// Removing vertex 1 drops it and shifts higher indices down by one
+assert.deepStrictEqual(
+  [...realMatrixUtils.remapVerticesAfterRemoval(new Set([0, 1, 3]), 1)],
+  [0, 2],
+)
+assert.deepStrictEqual(
+  realMatrixUtils.remapNodesAfterRemoval([
+    { id: 0, x: 0, y: 0 },
+    { id: 1, x: 10, y: 10 },
+    { id: 2, x: 20, y: 20 },
+  ], 1),
+  [
+    { id: 0, x: 0, y: 0 },
+    { id: 1, x: 20, y: 20 },
+  ],
+  'Remaining nodes keep their own positions after a delete',
+)
+
 console.log('matrix-utils tests passed')
