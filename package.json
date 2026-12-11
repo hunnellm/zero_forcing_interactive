@@ -7,11 +7,12 @@
     "watch": "webpack --watch",
     "build": "NODE_ENV=production webpack",
     "build-dev": "webpack",
-    "test": "node ./src/lib/graph6.test.js && node ./src/lib/matrix-utils.test.js && node ./src/lib/forcing.test.js && node ./src/lib/forcing-analysis.test.js && node ./src/lib/forcing/compute-core.test.js && node ./src/workers/forcing.worker.test.js && node ./src/lib/layout.test.js && node ./src/lib/graph-redraw.test.js && node ./src/lib/tikz.test.js && node ./src/components/analysis-panel-state.test.js && node ./src/components/computation-panel.test.js && node ./server.test.js && node ./src/lib/api.test.js && node ./src/index.test.js",
+    "test": "node ./src/lib/graph6.test.js && node ./src/lib/matrix-utils.test.js && node ./src/lib/forcing.test.js && node ./src/lib/forcing-analysis.test.js && node ./src/lib/forcing/compute-core.test.js && node ./src/workers/forcing.worker.test.js && node ./src/lib/layout.test.js && node ./src/lib/graph-redraw.test.js && node ./src/lib/tikz.test.js && node ./src/components/analysis-panel-state.test.js && node ./src/components/computation-panel.test.js && node ./server.test.js && node ./src/lib/api.test.js && node ./src/index.test.js && vitest run",
     "lint": "eslint ./src/index.js ./src/components/**/*.js",
     "lint:fix": "eslint --fix ./src/index.js ./src/components/**/*.js",
     "clean": "rm -rf dist",
-    "deploy": "gh-pages -d dist"
+    "deploy": "gh-pages -d dist",
+    "test:unit": "vitest run"
   },
   "devDependencies": {
     "@babel/core": "^7.14.6",
@@ -32,6 +33,7 @@
     "postcss-loader": "^6.1.0",
     "postcss-preset-env": "^7.4.3",
     "react-refresh": "^0.12.0",
+    "vitest": "^3.2.7",
     "webpack": "^5.40.0",
     "webpack-cli": "^4.9.2",
     "webpack-dev-server": "^4.8.1"
