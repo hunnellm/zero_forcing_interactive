@@ -9,6 +9,8 @@ import {
   removeNodeFromMatrix,
   buildEdgeListFromMatrix,
   isValidAdjacencyMatrix,
+  remapNodesAfterRemoval,
+  remapVerticesAfterRemoval,
   sanitizeAdjacencyMatrix,
 } from '../../lib/matrix-utils'
 import { encodeGraph6 } from '../../lib/graph6'
@@ -104,6 +106,10 @@ export const GraphProvider = ({ children }) => {
   // synchronously on a ragged array and the effect above only runs after the
   // first render.
   const adjacencyMatrix = useMemo(() => new Matrix(sanitizeAdjacencyMatrix(matrix)), [matrix])
+  // ml-matrix stores each row of `adjacencyMatrix.data` as a Float64Array.
+  // Workers, the API client and the forcing helpers expect plain arrays, so
+  // hand them this copy instead of `adjacencyMatrix.data`.
+  const adjacencyRows = useMemo(() => adjacencyMatrix.to2DArray(), [adjacencyMatrix])
   const graph6String = useMemo(() => encodeGraph6(matrix), [matrix])
   const [nodes, setNodes] = useState([])
   const [edges, setEdges] = useState([])
@@ -158,6 +164,16 @@ export const GraphProvider = ({ children }) => {
     setEdges(buildEdgeListFromMatrix(adjacencyMatrix))
   }, [adjacencyMatrix])
 
+  // Loops are stored by vertex index, so drop any that point past the end of
+  // the current graph (e.g. after importing a smaller graph).
+  const { setLoopedVertices } = loopConfiguration
+  useEffect(() => {
+    setLoopedVertices(prev => {
+      const inRange = [...prev].filter(vertex => vertex < adjacencyMatrix.rows)
+      return inRange.length === prev.size ? prev : new Set(inRange)
+    })
+  }, [adjacencyMatrix.rows, setLoopedVertices])
+
   useEffect(() => {
     setNodeWeights(prevWeights => {
       const nextWeights = new Map()
@@ -188,41 +204,6 @@ export const GraphProvider = ({ children }) => {
       return nextWeights
     })
   }, [forcingMode])
-
-  const toggleNodeColor = useCallback(i => {
-    if (coloredNodes.has(i)) {
-      uncolorNode(i)
-    } else {
-      colorNode(i)
-    }
-  }, [coloredNodes])
-
-  const toggleNeighborhoodColor = useCallback(id => {
-    const _coloredNodes = new Set([...coloredNodes])
-    if (_coloredNodes.has(id)) {
-      [...neighbors(id)].forEach(i => {
-        _coloredNodes.delete(i)
-      })
-      setColoredNodes(new Set(_coloredNodes))
-      setNodeWeights(prevWeights => {
-        const nextWeights = new Map(prevWeights)
-        ;[...neighbors(id)].forEach(i => nextWeights.set(i, 0))
-        return nextWeights
-      })
-      return
-    }
-    const nextColoredNodes = new Set([...coloredNodes, id, ...neighbors(id)])
-    setColoredNodes(nextColoredNodes)
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map(prevWeights)
-      ;[...nextColoredNodes].forEach(i => {
-        nextWeights.set(i, forcingMode === FORCING_MODES.TRANSMISSION
-          ? Math.max(1, nextWeights.get(i) || 0)
-          : 1)
-      })
-      return nextWeights
-    })
-  }, [coloredNodes, neighbors, forcingMode])
 
   const colorNode = useCallback(i => {
     setColoredNodes(new Set([...coloredNodes, i]))
@@ -257,13 +238,48 @@ export const GraphProvider = ({ children }) => {
 
   const neighbors = useCallback(i => {
     let neighbors = new Set([i])
-    adjacencyMatrix.data[i].forEach((entry, j) => {
+    adjacencyRows[i].forEach((entry, j) => {
       if (entry === 1) {
         neighbors.add(j)
       }
     })
     return neighbors
-  }, [adjacencyMatrix])
+  }, [adjacencyRows])
+
+  const toggleNodeColor = useCallback(i => {
+    if (coloredNodes.has(i)) {
+      uncolorNode(i)
+    } else {
+      colorNode(i)
+    }
+  }, [coloredNodes, colorNode, uncolorNode])
+
+  const toggleNeighborhoodColor = useCallback(id => {
+    const _coloredNodes = new Set([...coloredNodes])
+    if (_coloredNodes.has(id)) {
+      [...neighbors(id)].forEach(i => {
+        _coloredNodes.delete(i)
+      })
+      setColoredNodes(new Set(_coloredNodes))
+      setNodeWeights(prevWeights => {
+        const nextWeights = new Map(prevWeights)
+        ;[...neighbors(id)].forEach(i => nextWeights.set(i, 0))
+        return nextWeights
+      })
+      return
+    }
+    const nextColoredNodes = new Set([...coloredNodes, id, ...neighbors(id)])
+    setColoredNodes(nextColoredNodes)
+    setNodeWeights(prevWeights => {
+      const nextWeights = new Map(prevWeights)
+      ;[...nextColoredNodes].forEach(i => {
+        nextWeights.set(i, forcingMode === FORCING_MODES.TRANSMISSION
+          ? Math.max(1, nextWeights.get(i) || 0)
+          : 1)
+      })
+      return nextWeights
+    })
+  }, [coloredNodes, neighbors, forcingMode])
 
   const setTransmissionAlpha = useCallback(value => {
     setAlphaState(clampParameter(value, 0.5))
@@ -366,6 +382,13 @@ export const GraphProvider = ({ children }) => {
 
     const cachedResult = loopCacheRef.current.get(loopCacheKey)
     if (cachedResult) {
+      // A request for another configuration may still be running; stop it
+      // so its late result can't overwrite the cached one shown here.
+      if (loopRequestRef.current) {
+        loopRequestRef.current.abort()
+        loopRequestRef.current = null
+      }
+      clearElapsedTimer(loopTimerRef)
       setLoopComputation({
         status: COMPUTE_STATUS.SUCCESS,
         result: cachedResult,
@@ -403,7 +426,7 @@ export const GraphProvider = ({ children }) => {
     const runComputation = ADVANCED_API_CALLS[loopVariant]
 
     runComputation({
-      adjacencyMatrix: adjacencyMatrix.data,
+      adjacencyMatrix: adjacencyRows,
       loopedVertices: loopConfiguration.loopedVertices,
       signal: controller.signal,
     }).then(response => {
@@ -431,11 +454,13 @@ export const GraphProvider = ({ children }) => {
         elapsedMs: Date.now() - startedAt,
       }))
     })
-  }, [adjacencyMatrix.data, adjacencyMatrix.rows, clearElapsedTimer, loopCacheKey, loopConfiguration.loopedVertices, loopVariant])
+  }, [adjacencyRows, adjacencyMatrix.rows, clearElapsedTimer, loopCacheKey, loopConfiguration.loopedVertices, loopVariant])
 
   const runNumberComputation = useCallback(() => {
     const cachedResult = numberCacheRef.current.get(numberCacheKey)
     if (cachedResult) {
+      terminateWorker(numberWorkerRef)
+      clearElapsedTimer(numberTimerRef)
       setNumberComputation({
         status: COMPUTE_STATUS.SUCCESS,
         result: cachedResult,
@@ -506,13 +531,13 @@ export const GraphProvider = ({ children }) => {
     worker.postMessage({
       operation: COMPUTE_OPERATIONS.NUMBER,
       payload: {
-        adjacencyData: adjacencyMatrix.data,
+        adjacencyData: adjacencyRows,
         graph6String,
         ...numberVariantConfig,
       },
     })
   }, [
-    adjacencyMatrix.data,
+    adjacencyRows,
     clearElapsedTimer,
     graph6String,
     numberCacheKey,
@@ -523,6 +548,8 @@ export const GraphProvider = ({ children }) => {
   const runSetsComputation = useCallback(() => {
     const cachedResult = setsCacheRef.current.get(setsCacheKey)
     if (cachedResult) {
+      terminateWorker(setsWorkerRef)
+      clearElapsedTimer(setsTimerRef)
       setActiveMinimumSetIndex(0)
       setSetsComputation({
         status: COMPUTE_STATUS.SUCCESS,
@@ -595,13 +622,13 @@ export const GraphProvider = ({ children }) => {
     worker.postMessage({
       operation: COMPUTE_OPERATIONS.SETS,
       payload: {
-        adjacencyData: adjacencyMatrix.data,
+        adjacencyData: adjacencyRows,
         cap: MAX_DISPLAYED_MINIMUM_SETS,
         ...setsVariantConfig,
       },
     })
   }, [
-    adjacencyMatrix.data,
+    adjacencyRows,
     clearElapsedTimer,
     setsCacheKey,
     setsVariantConfig,
@@ -664,7 +691,7 @@ export const GraphProvider = ({ children }) => {
     }])
     const stepResult = runForcingStep({
       mode: forcingMode,
-      adjacencyData: adjacencyMatrix.data,
+      adjacencyData: adjacencyRows,
       coloredNodes,
       nodeWeights,
       alpha,
@@ -676,7 +703,7 @@ export const GraphProvider = ({ children }) => {
     if (stepResult.usedTransmissions) {
       setUsedTransmissions(stepResult.usedTransmissions)
     }
-  }, [adjacencyMatrix, coloredNodes, nodeWeights, usedTransmissions, forcingMode, alpha, beta])
+  }, [adjacencyRows, coloredNodes, nodeWeights, usedTransmissions, forcingMode, alpha, beta])
 
   const stepBack = useCallback(() => {
     if (colorHistory.length === 0) return
@@ -715,6 +742,7 @@ export const GraphProvider = ({ children }) => {
 
   const resetGraph = useCallback(() => {
     setMatrix(initialGraph)
+    setLoopedVertices(new Set())
     setNodes([])
     setEdges([])
     setColorHistory([])
@@ -722,7 +750,7 @@ export const GraphProvider = ({ children }) => {
     setNodeWeights(initialWeights(0, new Set()))
     setUsedTransmissions(new Set())
     setDrawMode(false)
-  }, [setMatrix])
+  }, [setMatrix, setLoopedVertices])
 
   const addNode = useCallback((position = null) => {
     const nextId = matrix.length
@@ -747,9 +775,11 @@ export const GraphProvider = ({ children }) => {
 
   const removeNode = useCallback(nodeId => {
     setMatrix(removeNodeFromMatrix(matrix, nodeId))
+    setNodes(prev => remapNodesAfterRemoval(prev, nodeId))
+    setLoopedVertices(prev => remapVerticesAfterRemoval(prev, nodeId))
     setColorHistory([])
     setColoredNodes(new Set())
-  }, [matrix])
+  }, [matrix, setLoopedVertices])
 
   const addEdge = useCallback((srcId, tgtId) => {
     setMatrix(addEdgeToMatrix(matrix, srcId, tgtId))

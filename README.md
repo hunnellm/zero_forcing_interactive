@@ -20,7 +20,7 @@ neighbors of the clicked node.
 In **Transmission Forcing**, each initially filled vertex starts at weight `1` and unfilled
 vertices start at `0`. Eligible filled vertices transmit `alpha * current_weight` to their
 eligible unfilled neighbor each step (same forcing eligibility as zero forcing), and a vertex
-becomes filled once its weight is strictly greater than `beta`. Both `alpha` and `beta` are user
+becomes filled once its weight is at least `beta`. Both `alpha` and `beta` are user
 inputs constrained to `[0, 1]`.
 
 ## On-demand computation

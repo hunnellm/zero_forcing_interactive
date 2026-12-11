@@ -217,6 +217,38 @@ assert.throws(
   'Unrecognized variants should still surface a clear unsupported-variant error',
 )
 
+// Regression: the graph view hands workers ml-matrix rows, which are
+// Float64Arrays. Float64Array#map turns null into 0, which used to make the
+// proportional (transmission) search treat vertex 0 as a white neighbour of
+// every vertex. Typed rows must give the same answers as plain rows.
+const pathFromSecondVertex = [
+  [0, 1, 1, 0],
+  [1, 0, 0, 0],
+  [1, 0, 0, 1],
+  [0, 0, 1, 0],
+]
+const toTypedRows = rows => rows.map(row => Float64Array.from(row))
+const plainProportional = analysis.computeNumberResult({
+  adjacencyData: pathFromSecondVertex,
+  variant: shared.NUMBER_VARIANTS.PROPORTIONAL,
+  alpha: 1,
+  beta: 1,
+})
+const typedProportional = analysis.computeNumberResult({
+  adjacencyData: toTypedRows(pathFromSecondVertex),
+  variant: shared.NUMBER_VARIANTS.PROPORTIONAL,
+  alpha: 1,
+  beta: 1,
+})
+assert.strictEqual(plainProportional.value, 1, 'A path with alpha = beta = 1 is forced from one end')
+assert.strictEqual(typedProportional.value, plainProportional.value, 'Typed-array rows must give the same proportional number as plain rows')
+
+for (const variant of [shared.SET_VARIANTS.STANDARD, shared.SET_VARIANTS.PSD, shared.SET_VARIANTS.FAULT_TOLERANT]) {
+  const plain = analysis.computeSetsResult({ adjacencyData: pathGraph5, variant })
+  const typed = analysis.computeSetsResult({ adjacencyData: toTypedRows(pathGraph5), variant })
+  assert.deepStrictEqual(typed, plain, `Typed-array rows must give the same ${ variant } minimum sets as plain rows`)
+}
+
 // The client-side vertex guard (see MAX_LOOP_VERTICES usage in
 // graph/context.js and computation-panel.js) must stay in sync with the
 // backend's own limit (MAX_VERTICES in server.js) so the UI never rejects a

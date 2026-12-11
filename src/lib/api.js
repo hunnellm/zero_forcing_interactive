@@ -45,6 +45,13 @@ export const isCancelledError = error => error?.name === 'AbortError'
 // handed off to the worker or backend. Failing fast here means malformed
 // input (e.g. undefined/null, a jagged array, or a non-square matrix) is
 // reported clearly instead of surfacing as an opaque worker/backend failure.
+//
+// Rows may be plain arrays or typed arrays (ml-matrix stores each row of
+// `Matrix#data` as a Float64Array). Typed rows are copied into plain arrays
+// so the worker, the backend's JSON body and the compute core all see the
+// same shape.
+const isArrayLikeRow = row => Array.isArray(row) || ArrayBuffer.isView(row)
+
 const normalizeAdjacencyMatrix = adjacencyMatrix => {
   if (!Array.isArray(adjacencyMatrix)) {
     throw new ForcingApiError('Invalid graph: adjacencyMatrix must be an array of rows.')
@@ -52,11 +59,13 @@ const normalizeAdjacencyMatrix = adjacencyMatrix => {
   const n = adjacencyMatrix.length
   for (let i = 0; i < n; i++) {
     const row = adjacencyMatrix[i]
-    if (!Array.isArray(row) || row.length !== n) {
+    if (!isArrayLikeRow(row) || row.length !== n) {
       throw new ForcingApiError('Invalid graph: adjacencyMatrix must be square (n x n).')
     }
   }
-  return adjacencyMatrix
+  return adjacencyMatrix.every(Array.isArray)
+    ? adjacencyMatrix
+    : adjacencyMatrix.map(row => Array.from(row))
 }
 
 // Default per-request in-browser computation budget before falling back to
