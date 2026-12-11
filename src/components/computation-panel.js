@@ -1,4 +1,5 @@
 import PropTypes from 'prop-types'
+import { useState } from 'react'
 import {
   Accordion,
   AccordionDetails,
@@ -10,7 +11,9 @@ import {
   Chip,
   CircularProgress,
   FormControlLabel,
+  LinearProgress,
   Stack,
+  Switch,
   ToggleButton,
   ToggleButtonGroup,
   Typography,
@@ -22,23 +25,21 @@ import {
 } from '@mui/icons-material'
 import { useGraph } from './graph'
 import { ANALYSIS_CARD_KEYS } from './analysis-panel-state'
-import { createAnalysisHeaderMeta } from './computation-panel-shared'
-import { ADVANCED_VARIANTS, COMPUTE_STATUS, MAX_LOOP_VERTICES, NUMBER_VARIANTS, SET_VARIANTS } from '../lib/forcing-analysis-shared'
-
-const NUMBER_VARIANT_LABELS = {
-  [NUMBER_VARIANTS.FAULT_TOLERANT]: 'fault-tolerant',
-  [NUMBER_VARIANTS.PROPORTIONAL]: 'ProportionalZeroForcing',
-  [NUMBER_VARIANTS.MAXIMUM_NULLITY]: 'maximum-nullity',
-}
-
-const SET_VARIANT_LABELS = {
-  [SET_VARIANTS.STANDARD]: 'standard',
-  [SET_VARIANTS.PSD]: 'psd',
-  [SET_VARIANTS.FAULT_TOLERANT]: 'fault-tolerant',
-}
+import {
+  createAnalysisHeaderMeta,
+  describeSearchProgress,
+  formatCount,
+  formatVariantSummary,
+} from './computation-panel-shared'
+import {
+  ADVANCED_VARIANTS,
+  COMPUTE_STATUS,
+  LARGE_SEARCH_VERTICES,
+  MAX_LOOP_VERTICES,
+  largestSubsetCount,
+} from '../lib/forcing-analysis-shared'
 
 const LOOP_VARIANT_LABELS = {
-  [ADVANCED_VARIANTS.LOOPED]: 'looped forcing',
   [ADVANCED_VARIANTS.MAXIMUM_LOOPED]: 'maximum looped forcing',
   [ADVANCED_VARIANTS.FORT]: 'loop forts',
   [ADVANCED_VARIANTS.BLOCKING_SETS]: 'loop blocking sets',
@@ -48,7 +49,6 @@ const LOOP_VARIANT_LABELS = {
 // loop configuration; "maximum looped forcing" searches over every possible
 // configuration instead.
 const REQUIRES_LOOP_SELECTION = new Set([
-  ADVANCED_VARIANTS.LOOPED,
   ADVANCED_VARIANTS.FORT,
   ADVANCED_VARIANTS.BLOCKING_SETS,
 ])
@@ -131,94 +131,156 @@ AnalysisAccordionHeader.defaultProps = {
   computeDisabled: false,
 }
 
+const MinimumSetsDetails = ({ sets, forcing, loadColoring }) => {
+  const result = sets.result
+  const progress = describeSearchProgress(sets.progress)
+  const orbits = result?.orbits || []
+  const orbit = orbits[sets.orbitIndex]
+  const activeSet = sets.activeSet
+
+  return (
+    <Stack spacing={ 1.25 }>
+      <Typography variant="body2" color="text.secondary">
+        Uses the variant chosen below the graph. { forcing.variant.description }
+      </Typography>
+
+      {
+        sets.status === COMPUTE_STATUS.RUNNING && (
+          <Stack spacing={ 0.5 }>
+            <LinearProgress variant={ progress ? 'determinate' : 'indeterminate' } value={ progress?.percent ?? 0 } />
+            <Typography variant="body2" color="text.secondary">
+              { progress ? progress.text : 'Finding the symmetries of the graph…' }
+            </Typography>
+          </Stack>
+        )
+      }
+
+      { sets.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ sets.error }</Alert> }
+      { sets.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
+
+      {
+        result && result.number === null && (
+          <Typography variant="body1">No set of vertices is a forcing set for this variant.</Typography>
+        )
+      }
+
+      {
+        result && result.number !== null && (
+          <Stack spacing={ 0.75 }>
+            <Typography variant="body1">
+              Forcing number: <strong>{ result.number }</strong>
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              { formatCount(result.totalSets) } minimum set{ result.totalSets === 1 ? '' : 's' } in { formatCount(orbits.length) } orbit{ orbits.length === 1 ? '' : 's' } under
+              the { result.automorphismsComplete ? '' : 'known part of the ' }automorphism group, of order { formatCount(result.automorphismGroupOrder) }.
+            </Typography>
+            {
+              result.truncated && (
+                <Alert severity="warning">
+                  The search stopped keeping sets after the first { formatCount(result.sets.length) }, so the orbits
+                  below cover only those sets. The count of minimum sets is still exact.
+                </Alert>
+              )
+            }
+            {
+              sets.stale && (
+                <Typography variant="body2" color="warning.main">
+                  These sets were computed for a different graph or variant. Recompute to refresh them.
+                </Typography>
+              )
+            }
+            {
+              orbit && (
+                <>
+                  <Stack direction="row" spacing={ 1 } alignItems="center" flexWrap="wrap">
+                    <Button size="small" startIcon={ <PreviousIcon /> } onClick={ sets.previousOrbit } disabled={ sets.orbitIndex <= 0 }>
+                      Previous
+                    </Button>
+                    <Typography variant="body2">
+                      Orbit { sets.orbitIndex + 1 } of { orbits.length } ({ orbit.size } set{ orbit.size === 1 ? '' : 's' })
+                    </Typography>
+                    <Button size="small" endIcon={ <NextIcon /> } onClick={ sets.nextOrbit } disabled={ sets.orbitIndex >= orbits.length - 1 }>
+                      Next
+                    </Button>
+                  </Stack>
+                  <FormControlLabel
+                    control={ <Switch size="small" checked={ sets.showWholeOrbit } onChange={ event => sets.setShowWholeOrbit(event.target.checked) } /> }
+                    label="Step through the whole orbit"
+                  />
+                  {
+                    sets.showWholeOrbit && sets.orbitMembers.length > 0 && (
+                      <Stack direction="row" spacing={ 1 } alignItems="center" flexWrap="wrap">
+                        <Button size="small" startIcon={ <PreviousIcon /> } onClick={ sets.previousMember } disabled={ sets.memberIndex <= 0 }>
+                          Previous
+                        </Button>
+                        <Typography variant="body2">
+                          Set { sets.memberIndex + 1 } of { sets.orbitMembers.length }
+                        </Typography>
+                        <Button
+                          size="small"
+                          endIcon={ <NextIcon /> }
+                          onClick={ sets.nextMember }
+                          disabled={ sets.memberIndex >= sets.orbitMembers.length - 1 }
+                        >
+                          Next
+                        </Button>
+                      </Stack>
+                    )
+                  }
+                  <Typography variant="body2">
+                    Set: <strong>{ `{${ formatVertexSet(activeSet) }}` }</strong>
+                  </Typography>
+                  <Stack direction="row" spacing={ 1 }>
+                    <Button size="small" variant="outlined" onClick={ () => loadColoring(activeSet) } disabled={ sets.stale }>
+                      Load
+                    </Button>
+                    <Button size="small" variant="contained" onClick={ () => loadColoring(activeSet, { play: true }) } disabled={ sets.stale }>
+                      Load and play
+                    </Button>
+                  </Stack>
+                </>
+              )
+            }
+          </Stack>
+        )
+      }
+    </Stack>
+  )
+}
+
+MinimumSetsDetails.propTypes = {
+  sets: PropTypes.object.isRequired,
+  forcing: PropTypes.object.isRequired,
+  loadColoring: PropTypes.func.isRequired,
+}
+
 export const ComputationPanel = ({ analysisPanel }) => {
   const { graph } = useGraph()
-  const numberAnalysis = graph.analysis.number
   const setsAnalysis = graph.analysis.sets
+  const nullityAnalysis = graph.analysis.nullity
   const loopAnalysis = graph.analysis.loop
-  const displayedSets = setsAnalysis.result?.sets || []
-  const activeSet = setsAnalysis.activeSet || []
-  const numberHeaderMeta = createAnalysisHeaderMeta(numberAnalysis)
   const setsHeaderMeta = createAnalysisHeaderMeta(setsAnalysis)
+  const nullityHeaderMeta = createAnalysisHeaderMeta(nullityAnalysis)
   const loopHeaderMeta = createAnalysisHeaderMeta(loopAnalysis)
   const vertexCount = graph.adjacencyMatrix.rows
   const loopSelectionRequired = REQUIRES_LOOP_SELECTION.has(loopAnalysis.variant)
   const loopVertexLimitExceeded = vertexCount > MAX_LOOP_VERTICES
-  const loopComputeUnavailable = loopAnalysis.workerSupported === false && loopAnalysis.backendAvailable === false
+  const loopComputeUnavailable = loopAnalysis.workerSupported === false
+  const [confirmingLargeSearch, setConfirmingLargeSearch] = useState(false)
+
+  const computeSets = () => {
+    if (vertexCount > LARGE_SEARCH_VERTICES) {
+      setConfirmingLargeSearch(true)
+      if (analysisPanel.expandedCard !== ANALYSIS_CARD_KEYS.MINIMUM_SETS) {
+        analysisPanel.toggleExpandedCard(ANALYSIS_CARD_KEYS.MINIMUM_SETS)
+      }
+      return
+    }
+    setsAnalysis.compute()
+  }
 
   return (
     <Stack spacing={ 1.5 } sx={{ width: '100%' }}>
-      <Accordion
-        disableGutters
-        square={ false }
-        expanded={ analysisPanel.expandedCard === ANALYSIS_CARD_KEYS.VALUE }
-        onChange={ () => analysisPanel.toggleExpandedCard(ANALYSIS_CARD_KEYS.VALUE) }
-      >
-        <AccordionSummary expandIcon={ <ExpandMoreIcon /> }>
-          <AnalysisAccordionHeader
-            title="Selected value"
-            variantLabel={ NUMBER_VARIANT_LABELS[numberAnalysis.variant] }
-            headerMeta={ numberHeaderMeta }
-            computeLabel="Compute"
-            onCompute={ numberAnalysis.compute }
-            onCancel={ numberAnalysis.cancel }
-          />
-        </AccordionSummary>
-        <AccordionDetails sx={{ pt: 0 }}>
-          <Box
-            ref={ node => analysisPanel.restoreScrollPosition(ANALYSIS_CARD_KEYS.VALUE, node) }
-            onScroll={ analysisPanel.rememberScrollPosition(ANALYSIS_CARD_KEYS.VALUE) }
-            sx={{ maxHeight: 320, overflowY: 'auto', pr: 0.5 }}
-          >
-            <Stack spacing={ 1.25 }>
-              <ToggleButtonGroup
-                color="primary"
-                size="small"
-                exclusive
-                value={ numberAnalysis.variant }
-                onChange={ (event, nextVariant) => {
-                  if (nextVariant) {
-                    numberAnalysis.setVariant(nextVariant)
-                  }
-                } }
-              >
-                <ToggleButton value={ NUMBER_VARIANTS.FAULT_TOLERANT }>fault-tolerant</ToggleButton>
-                <ToggleButton value={ NUMBER_VARIANTS.PROPORTIONAL }>ProportionalZeroForcing</ToggleButton>
-                <ToggleButton value={ NUMBER_VARIANTS.MAXIMUM_NULLITY }>maximum-nullity</ToggleButton>
-              </ToggleButtonGroup>
-
-              {
-                numberAnalysis.variant === NUMBER_VARIANTS.PROPORTIONAL && (
-                  <Typography variant="body2" color="text.secondary">
-                    Using α={ graph.forcing.alpha } and β={ graph.forcing.beta } from the transmission controls.
-                  </Typography>
-                )
-              }
-
-              { numberAnalysis.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ numberAnalysis.error }</Alert> }
-              { numberAnalysis.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
-
-              {
-                numberAnalysis.result && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body1">
-                      { numberAnalysis.result.label }: <strong>{ numberAnalysis.result.value }</strong>
-                    </Typography>
-                    {
-                      numberAnalysis.stale && (
-                        <Typography variant="body2" color="warning.main">
-                          The displayed result was computed for a different graph or variant. Recompute to refresh it.
-                        </Typography>
-                      )
-                    }
-                  </Stack>
-                )
-              }
-            </Stack>
-          </Box>
-        </AccordionDetails>
-      </Accordion>
-
       <Accordion
         disableGutters
         square={ false }
@@ -227,98 +289,100 @@ export const ComputationPanel = ({ analysisPanel }) => {
       >
         <AccordionSummary expandIcon={ <ExpandMoreIcon /> }>
           <AnalysisAccordionHeader
-            title="Minimum forcing sets"
-            variantLabel={ SET_VARIANT_LABELS[setsAnalysis.variant] }
+            title="Forcing number and minimum sets"
+            variantLabel={ formatVariantSummary(graph.forcing.variant, graph.forcing.params) }
             headerMeta={ setsHeaderMeta }
             computeLabel="Compute"
-            onCompute={ setsAnalysis.compute }
+            onCompute={ computeSets }
             onCancel={ setsAnalysis.cancel }
+            computeDisabled={ vertexCount === 0 }
           />
         </AccordionSummary>
         <AccordionDetails sx={{ pt: 0 }}>
           <Box
             ref={ node => analysisPanel.restoreScrollPosition(ANALYSIS_CARD_KEYS.MINIMUM_SETS, node) }
             onScroll={ analysisPanel.rememberScrollPosition(ANALYSIS_CARD_KEYS.MINIMUM_SETS) }
-            sx={{ maxHeight: 360, overflowY: 'auto', pr: 0.5 }}
+            sx={{ maxHeight: 420, overflowY: 'auto', pr: 0.5 }}
           >
             <Stack spacing={ 1.25 }>
-              <ToggleButtonGroup
-                color="primary"
-                size="small"
-                exclusive
-                value={ setsAnalysis.variant }
-                onChange={ (event, nextVariant) => {
-                  if (nextVariant) {
-                    setsAnalysis.setVariant(nextVariant)
-                  }
-                } }
-              >
-                <ToggleButton value={ SET_VARIANTS.STANDARD }>standard</ToggleButton>
-                <ToggleButton value={ SET_VARIANTS.PSD }>psd</ToggleButton>
-                <ToggleButton value={ SET_VARIANTS.FAULT_TOLERANT }>fault-tolerant</ToggleButton>
-              </ToggleButtonGroup>
-
-              { setsAnalysis.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ setsAnalysis.error }</Alert> }
-              { setsAnalysis.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
-
               {
-                setsAnalysis.result && (
-                  <Stack spacing={ 0.75 }>
-                    <Typography variant="body1">
-                      Minimum set size: <strong>{ setsAnalysis.result.number }</strong>
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      Showing { displayedSets.length } representative set{ displayedSets.length === 1 ? '' : 's' }.
-                    </Typography>
-                    {
-                      setsAnalysis.result.truncated && (
-                        <Alert severity="warning">
-                          Showing only the first { graph.analysis.constants.maxDisplayedMinimumSets } representative sets for this graph and variant.
-                        </Alert>
-                      )
+                confirmingLargeSearch && (
+                  <Alert
+                    severity="warning"
+                    action={
+                      <Stack spacing={ 0.5 }>
+                        <Button
+                          size="small"
+                          color="inherit"
+                          onClick={ () => {
+                            setConfirmingLargeSearch(false)
+                            setsAnalysis.compute()
+                          } }
+                        >
+                          Compute anyway
+                        </Button>
+                        <Button size="small" color="inherit" onClick={ () => setConfirmingLargeSearch(false) }>
+                          Not now
+                        </Button>
+                      </Stack>
                     }
-                    {
-                      setsAnalysis.stale && (
-                        <Typography variant="body2" color="warning.main">
-                          The displayed sets were computed for a different graph or variant. Recompute to refresh them.
-                        </Typography>
-                      )
-                    }
-                    {
-                      displayedSets.length > 0 && (
-                        <>
-                          <Stack direction="row" spacing={ 1 } alignItems="center" flexWrap="wrap">
-                            <Button
-                              size="small"
-                              startIcon={ <PreviousIcon /> }
-                              onClick={ setsAnalysis.previous }
-                              disabled={ setsAnalysis.activeIndex <= 0 }
-                            >
-                              Previous
-                            </Button>
-                            <Typography variant="body2">
-                              Set { setsAnalysis.activeIndex + 1 } of { displayedSets.length }
-                            </Typography>
-                            <Button
-                              size="small"
-                              endIcon={ <NextIcon /> }
-                              onClick={ setsAnalysis.next }
-                              disabled={ setsAnalysis.activeIndex >= displayedSets.length - 1 }
-                            >
-                              Next
-                            </Button>
-                          </Stack>
-                          <Typography variant="body2">
-                            Active set vertices: <strong>{ activeSet.length > 0 ? activeSet.join(', ') : '∅' }</strong>
-                          </Typography>
-                        </>
-                      )
-                    }
-                  </Stack>
+                  >
+                    This graph has { vertexCount } vertices. The search checks every set of each size until one
+                    works, up to { formatCount(largestSubsetCount(vertexCount)) } sets for a single size, so it
+                    may take a long time. You can cancel it at any point.
+                  </Alert>
                 )
               }
+              <MinimumSetsDetails sets={ setsAnalysis } forcing={ graph.forcing } loadColoring={ graph.loadColoring } />
             </Stack>
           </Box>
+        </AccordionDetails>
+      </Accordion>
+
+      <Accordion
+        disableGutters
+        square={ false }
+        expanded={ analysisPanel.expandedCard === ANALYSIS_CARD_KEYS.VALUE }
+        onChange={ () => analysisPanel.toggleExpandedCard(ANALYSIS_CARD_KEYS.VALUE) }
+      >
+        <AccordionSummary expandIcon={ <ExpandMoreIcon /> }>
+          <AnalysisAccordionHeader
+            title="Maximum nullity"
+            variantLabel="lookup, up to 8 vertices"
+            headerMeta={ nullityHeaderMeta }
+            computeLabel="Compute"
+            onCompute={ nullityAnalysis.compute }
+            onCancel={ nullityAnalysis.cancel }
+          />
+        </AccordionSummary>
+        <AccordionDetails sx={{ pt: 0 }}>
+          <Stack spacing={ 1.25 }>
+            { nullityAnalysis.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ nullityAnalysis.error }</Alert> }
+            { nullityAnalysis.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
+            {
+              nullityAnalysis.result && (
+                <Stack spacing={ 0.5 }>
+                  <Typography variant="body1">
+                    { nullityAnalysis.result.label }: <strong>{ nullityAnalysis.result.value }</strong>
+                  </Typography>
+                  {
+                    nullityAnalysis.stale && (
+                      <Typography variant="body2" color="warning.main">
+                        The displayed result was computed for a different graph. Recompute to refresh it.
+                      </Typography>
+                    )
+                  }
+                </Stack>
+              )
+            }
+            {
+              !nullityAnalysis.result && nullityAnalysis.status === COMPUTE_STATUS.IDLE && (
+                <Typography variant="body2" color="text.secondary">
+                  Looked up from the hunnellm/maximum-nullity table for graphs on at most 8 vertices.
+                </Typography>
+              )
+            }
+          </Stack>
         </AccordionDetails>
       </Accordion>
 
@@ -330,7 +394,7 @@ export const ComputationPanel = ({ analysisPanel }) => {
       >
         <AccordionSummary expandIcon={ <ExpandMoreIcon /> }>
           <AnalysisAccordionHeader
-            title="Looped forcing & fort analysis"
+            title="Forts and blocking sets (advanced)"
             variantLabel={ LOOP_VARIANT_LABELS[loopAnalysis.variant] }
             headerMeta={ loopHeaderMeta }
             computeLabel="Compute"
@@ -347,20 +411,10 @@ export const ComputationPanel = ({ analysisPanel }) => {
           >
             <Stack spacing={ 1.25 }>
               {
-                loopAnalysis.workerSupported === false && loopAnalysis.backendAvailable === false && (
+                loopComputeUnavailable && (
                   <Alert severity="warning">
-                    In-browser analysis isn&apos;t supported in this browser, and the enhanced zero forcing backend
-                    is unavailable. Start it with <code>npm run server</code> to enable looped forcing, maximum
-                    looped forcing, and fort/blocking-set analysis.
+                    This browser can&apos;t run these computations in the background (Web Workers are unavailable).
                   </Alert>
-                )
-              }
-
-              {
-                loopAnalysis.workerSupported !== false && (
-                  <Typography variant="body2" color="text.secondary">
-                    These computations run in your browser by default - no backend server is required.
-                  </Typography>
                 )
               }
 
@@ -384,17 +438,16 @@ export const ComputationPanel = ({ analysisPanel }) => {
                   }
                 } }
               >
-                <ToggleButton value={ ADVANCED_VARIANTS.LOOPED }>looped forcing</ToggleButton>
-                <ToggleButton value={ ADVANCED_VARIANTS.MAXIMUM_LOOPED }>maximum looped</ToggleButton>
                 <ToggleButton value={ ADVANCED_VARIANTS.FORT }>loop forts</ToggleButton>
                 <ToggleButton value={ ADVANCED_VARIANTS.BLOCKING_SETS }>blocking sets</ToggleButton>
+                <ToggleButton value={ ADVANCED_VARIANTS.MAXIMUM_LOOPED }>maximum looped</ToggleButton>
               </ToggleButtonGroup>
 
               {
                 loopSelectionRequired && vertexCount > 0 && (
                   <Stack spacing={ 0.5 }>
                     <Typography variant="body2" color="text.secondary">
-                      Looped vertices (vertices that carry a loop in this configuration):
+                      Looped vertices (shift-click a vertex on the graph, or tick it here):
                     </Typography>
                     <Stack direction="row" flexWrap="wrap">
                       {
@@ -421,22 +474,7 @@ export const ComputationPanel = ({ analysisPanel }) => {
               { loopAnalysis.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
 
               {
-                loopAnalysis.result && loopAnalysis.variant === ADVANCED_VARIANTS.LOOPED && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body1">
-                      Looped zero forcing number: <strong>{ loopAnalysis.result.number }</strong>
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      { loopAnalysis.result.sets.length } minimum set{ loopAnalysis.result.sets.length === 1 ? '' : 's' }: {
-                        loopAnalysis.result.sets.map(set => `{${ formatVertexSet(set) }}`).join(', ')
-                      }
-                    </Typography>
-                  </Stack>
-                )
-              }
-
-              {
-                loopAnalysis.result && loopAnalysis.variant === ADVANCED_VARIANTS.MAXIMUM_LOOPED && (
+                loopAnalysis.result?.variant === ADVANCED_VARIANTS.MAXIMUM_LOOPED && (
                   <Stack spacing={ 0.5 }>
                     <Typography variant="body1">
                       Maximum looped zero forcing number: <strong>{ loopAnalysis.result.number }</strong>
@@ -451,7 +489,7 @@ export const ComputationPanel = ({ analysisPanel }) => {
               }
 
               {
-                loopAnalysis.result && loopAnalysis.variant === ADVANCED_VARIANTS.FORT && (
+                loopAnalysis.result?.variant === ADVANCED_VARIANTS.FORT && (
                   <Stack spacing={ 0.5 }>
                     <Typography variant="body1">
                       { loopAnalysis.result.minimalForts.length } minimal loop fort{ loopAnalysis.result.minimalForts.length === 1 ? '' : 's' } of { loopAnalysis.result.forts.length } total.
@@ -464,7 +502,7 @@ export const ComputationPanel = ({ analysisPanel }) => {
               }
 
               {
-                loopAnalysis.result && loopAnalysis.variant === ADVANCED_VARIANTS.BLOCKING_SETS && (
+                loopAnalysis.result?.variant === ADVANCED_VARIANTS.BLOCKING_SETS && (
                   <Stack spacing={ 0.5 }>
                     <Typography variant="body1">
                       Loop blocking number: <strong>{ loopAnalysis.result.number }</strong>

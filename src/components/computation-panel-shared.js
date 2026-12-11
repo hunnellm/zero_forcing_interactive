@@ -1,25 +1,42 @@
+/* global BigInt */
 import { COMPUTE_STATUS } from '../lib/forcing-analysis-shared'
 
 export const formatElapsed = elapsedMs => `${(elapsedMs / 1000).toFixed(1)}s`
 
-// Loop-analysis computations (see src/lib/api.js `postForcing`) run in a
-// Web Worker first and only fall back to the backend when the worker is
-// unavailable or fails; when *both* stages fail, the resulting
-// `ForcingApiError` carries `{ workerError, backendError }` in `cause`. This
-// formats that combined failure into a single message so users can tell a
-// worker protocol/import bug apart from an unreachable backend, instead of
-// seeing a single opaque "computation failed" string.
+// Errors from the advanced (loop) analysis come from src/lib/api.js; a
+// worker-reported failure carries its code in `cause.code`.
 export const formatLoopAnalysisError = error => {
   const message = error?.message || 'Unable to compute the requested value.'
-  const workerError = error?.cause?.workerError
-  if (!workerError) return message
+  const code = error?.cause?.code
+  return code && code !== 'error' ? `${ message } (${ code })` : message
+}
 
-  const workerCode = workerError.cause?.code
-  const workerDetail = workerError.message
-    ? (workerCode ? `${workerError.message} (${workerCode})` : workerError.message)
-    : workerCode
+const formatParamValue = value => (Array.isArray(value) ? `{${ value.join(', ') }}` : `${ value }`)
 
-  return workerDetail ? `${message} Worker error: ${workerDetail}` : message
+// "Transmission (α = 0.5, β = 0.5)", "Zero forcing", ...
+export const formatVariantSummary = (variant, params = {}) => {
+  const shown = variant.params
+    .filter(param => param.kind !== 'vertices')
+    .map(param => `${ param.label } = ${ formatParamValue(params[param.key] ?? param.default) }`)
+  return shown.length > 0 ? `${ variant.label } (${ shown.join(', ') })` : variant.label
+}
+
+// Counts can be BigInt strings (the order of the automorphism group).
+export const formatCount = value => (
+  typeof value === 'string' && /^\d+$/.test(value)
+    ? BigInt(value).toLocaleString('en-US')
+    : Number(value).toLocaleString('en-US')
+)
+
+// Progress of the minimum-set search: { size, checked, total, found }.
+export const describeSearchProgress = progress => {
+  if (!progress) return null
+  const fraction = progress.total > 0 ? Math.min(1, progress.checked / progress.total) : 0
+  return {
+    percent: Math.round(fraction * 100),
+    text: `Checking sets of size ${ progress.size }: ${ formatCount(progress.checked) } of ${ formatCount(progress.total) }`
+      + (progress.found > 0 ? `, ${ formatCount(progress.found) } found so far` : ''),
+  }
 }
 
 export const createAnalysisHeaderMeta = ({ status, stale, elapsedMs = 0 }) => {

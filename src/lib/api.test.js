@@ -13,7 +13,6 @@ const transformedCode = babel.transformSync(sourceCode, {
 const moduleObject = { exports: {} }
 new Function('module', 'exports', transformedCode)(moduleObject, moduleObject.exports)
 const {
-  checkBackendAvailable,
   computeLoopedForcing,
   computeMaximumLoopedForcing,
   computeLoopForts,
@@ -22,22 +21,6 @@ const {
   ForcingApiError,
   isCancelledError,
 } = moduleObject.exports
-
-const jsonResponse = (body, { ok = true, status = 200 } = {}) => ({
-  ok,
-  status,
-  json: async () => body,
-})
-
-const withMockFetch = async (impl, fn) => {
-  const original = global.fetch
-  global.fetch = impl
-  try {
-    await fn()
-  } finally {
-    global.fetch = original
-  }
-}
 
 const PATH_GRAPH = [
   [0, 1, 0],
@@ -77,188 +60,106 @@ class FakeWorker {
   }
 }
 
-const withNoFetchCalls = async fn => {
-  const original = global.fetch
-  global.fetch = () => { throw new Error('fetch should not have been called') }
-  try {
-    await fn()
-  } finally {
-    global.fetch = original
-  }
-}
+// Replies to each request with `result(message)`, or with an error payload.
+const replyingWorker = reply => () => new FakeWorker((message, worker) => {
+  if (message.type === 'cancel') return
+  setTimeout(() => worker.emit('message', { data: { id: message.id, ...reply(message) } }), 0)
+})
 
 async function main() {
-  await withMockFetch(async () => jsonResponse({ ok: true, operations: ['looped'] }), async () => {
-    const available = await checkBackendAvailable()
-    assert.strictEqual(available, true)
-  })
+  // --- every operation goes to the worker, with sorted loops and no time limit ---
+  const seen = []
+  registerForcingWorkerFactory(replyingWorker(message => {
+    seen.push(message)
+    return { ok: true, result: { op: message.op, number: 1, sets: [[0]] } }
+  }))
+  let response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: new Set([2, 0]) })
+  assert.strictEqual(response.result.op, 'looped')
+  assert.strictEqual(response.meta.vertexCount, 3)
+  assert.deepStrictEqual(seen[0].payload.loopedVertices, [0, 2])
+  assert.deepStrictEqual(seen[0].payload.adjacencyMatrix, PATH_GRAPH)
+  assert.strictEqual(seen[0].timeoutMs, null)
+  response = await computeMaximumLoopedForcing({ adjacencyMatrix: PATH_GRAPH })
+  assert.strictEqual(response.result.op, 'maximum-looped')
+  response = await computeLoopForts({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
+  assert.strictEqual(response.result.op, 'forts')
+  response = await computeLoopBlockingSets({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
+  assert.strictEqual(response.result.op, 'blocking-sets')
 
-  await withMockFetch(async () => { throw new TypeError('network error') }, async () => {
-    const available = await checkBackendAvailable()
-    assert.strictEqual(available, false)
-  })
+  // --- typed-array rows (ml-matrix Matrix#data) are sent as plain arrays ---
+  seen.length = 0
+  await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH.map(row => Float64Array.from(row)), loopedVertices: [] })
+  assert.ok(seen[0].payload.adjacencyMatrix.every(Array.isArray))
+  assert.deepStrictEqual(seen[0].payload.adjacencyMatrix, PATH_GRAPH)
 
-  await withMockFetch(async (url, options) => {
-    assert.ok(url.endsWith('/api/forcing/looped'))
-    const body = JSON.parse(options.body)
-    assert.deepStrictEqual(body.adjacencyMatrix, PATH_GRAPH)
-    assert.deepStrictEqual(body.loopedVertices, [0, 2])
-    return jsonResponse({ result: { number: 1, loopedVertices: [0, 2], sets: [[0]] } })
-  }, async () => {
-    const response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: new Set([2, 0]) })
-    assert.strictEqual(response.result.number, 1)
-  })
+  // --- a computation error reported by the worker is surfaced ---
+  registerForcingWorkerFactory(replyingWorker(() => ({ ok: false, error: { code: 'error', message: 'computation blew up' } })))
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
+    error => error instanceof ForcingApiError && error.message === 'computation blew up' && error.cause?.code === 'error',
+  )
 
-  await withMockFetch(async () => jsonResponse({ result: { number: 2, configurations: [] } }), async () => {
-    const response = await computeMaximumLoopedForcing({ adjacencyMatrix: PATH_GRAPH })
-    assert.strictEqual(response.result.number, 2)
-  })
+  // --- a worker-reported cancellation is an AbortError ---
+  registerForcingWorkerFactory(replyingWorker(() => ({ ok: false, error: { code: 'cancelled', message: 'stop' } })))
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
+    error => isCancelledError(error),
+  )
 
-  await withMockFetch(async () => jsonResponse({ result: { forts: [], minimalForts: [] } }), async () => {
-    const response = await computeLoopForts({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-    assert.deepStrictEqual(response.result.forts, [])
-  })
+  // --- no worker available: a clear error, never a network request ---
+  global.fetch = () => { throw new Error('fetch should not have been called') }
+  registerForcingWorkerFactory(() => { throw new Error('Worker is not supported in this environment.') })
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
+    error => error instanceof ForcingApiError && /Web Workers/.test(error.message),
+  )
+  registerForcingWorkerFactory(null)
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
+    error => error instanceof ForcingApiError,
+  )
 
-  await withMockFetch(async () => jsonResponse({ result: { number: 3, sets: [] } }), async () => {
-    const response = await computeLoopBlockingSets({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-    assert.strictEqual(response.result.number, 3)
-  })
-
-  await withMockFetch(async () => jsonResponse({ error: 'boom' }, { ok: false, status: 422 }), async () => {
-    await assert.rejects(
-      () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
-      error => error instanceof ForcingApiError && error.status === 422 && error.message === 'boom',
-    )
-  })
-
-  await withMockFetch(async () => {
-    const error = new Error('aborted')
-    error.name = 'AbortError'
-    throw error
-  }, async () => {
-    await assert.rejects(
-      () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
-      error => isCancelledError(error),
-    )
-  })
-
-  // --- worker-first: a registered worker factory is used instead of the backend ---
-  await withNoFetchCalls(async () => {
-    registerForcingWorkerFactory(() => new FakeWorker((message, worker) => {
-      setTimeout(() => worker.emit('message', {
-        data: { id: message.id, ok: true, result: { loopedVertices: [], number: 1, sets: [[0]] } },
-      }), 0)
-    }))
-
-    const response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-    assert.strictEqual(response.result.number, 1)
-    assert.strictEqual(response.meta.source, 'worker')
-  })
-
-  // --- worker unavailable (factory throws): falls back to the backend ---
-  await withMockFetch(async () => jsonResponse({ result: { number: 7, loopedVertices: [], sets: [] } }), async () => {
-    registerForcingWorkerFactory(() => { throw new Error('Worker is not supported in this environment.') })
-
-    const response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-    assert.strictEqual(response.result.number, 7)
-  })
-
-  // --- worker reports a computation failure: falls back to the backend ---
-  await withMockFetch(async () => jsonResponse({ result: { number: 8, loopedVertices: [], sets: [] } }), async () => {
-    registerForcingWorkerFactory(() => new FakeWorker((message, worker) => {
-      setTimeout(() => worker.emit('message', {
-        data: { id: message.id, ok: false, error: { code: 'error', message: 'computation blew up' } },
-      }), 0)
-    }))
-
-    const response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-    assert.strictEqual(response.result.number, 8)
-  })
-
-  // --- cancelling while the worker is in flight rejects with an AbortError and
-  // never falls back to the backend (matches existing cancel-semantics) ---
-  await withNoFetchCalls(async () => {
-    let cancelMessage = null
-    registerForcingWorkerFactory(() => new FakeWorker((message, worker) => {
-      if (message.type === 'cancel') {
-        cancelMessage = message
-        return
-      }
-      // Never resolves on its own; only the abort path should settle this.
-      void worker
-    }))
-
-    const controller = new AbortController()
-    const pending = computeLoopedForcing({
-      adjacencyMatrix: PATH_GRAPH, loopedVertices: [], signal: controller.signal,
+  // --- a crashed worker is replaced on the next request ---
+  let created = 0
+  registerForcingWorkerFactory(() => {
+    created += 1
+    const crash = created === 1
+    return new FakeWorker((message, worker) => {
+      if (message.type === 'cancel') return
+      setTimeout(() => (crash
+        ? worker.emit('error', new Error('boom'))
+        : worker.emit('message', { data: { id: message.id, ok: true, result: { number: 4 } } })), 0)
     })
-    controller.abort()
-
-    await assert.rejects(() => pending, error => isCancelledError(error))
-    assert.ok(cancelMessage, 'aborting should notify the worker so it can stop cooperatively')
   })
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
+    error => error instanceof ForcingApiError && /stopped unexpectedly/.test(error.message),
+  )
+  response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
+  assert.strictEqual(response.result.number, 4)
+  assert.strictEqual(created, 2)
 
-  // --- REACT_APP_FORCE_BACKEND=true always uses the backend, even with a
-  // working worker factory registered ---
-  await withMockFetch(async () => jsonResponse({ result: { number: 9, loopedVertices: [], sets: [] } }), async () => {
-    process.env.REACT_APP_FORCE_BACKEND = 'true'
-    registerForcingWorkerFactory(() => new FakeWorker((message, worker) => {
-      setTimeout(() => worker.emit('message', {
-        data: { id: message.id, ok: true, result: { number: -1, loopedVertices: [], sets: [] } },
-      }), 0)
-    }))
+  // --- cancelling while the worker is in flight rejects with an AbortError
+  // and tells the worker to stop ---
+  let cancelMessage = null
+  registerForcingWorkerFactory(() => new FakeWorker(message => {
+    if (message.type === 'cancel') cancelMessage = message
+  }))
+  const controller = new AbortController()
+  const pending = computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [], signal: controller.signal })
+  controller.abort()
+  await assert.rejects(() => pending, error => isCancelledError(error))
+  assert.ok(cancelMessage, 'aborting should notify the worker so it can stop cooperatively')
 
-    try {
-      const response = await computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] })
-      assert.strictEqual(response.result.number, 9)
-    } finally {
-      delete process.env.REACT_APP_FORCE_BACKEND
-    }
-  })
-
-  // --- invalid adjacency matrix: rejects before any transport call ---
-  await withNoFetchCalls(async () => {
-    registerForcingWorkerFactory(null)
-    await assert.rejects(
-      () => computeLoopedForcing({ adjacencyMatrix: null, loopedVertices: [] }),
-      error => error instanceof ForcingApiError && /must be an array/.test(error.message),
-    )
-    await assert.rejects(
-      () => computeLoopedForcing({ adjacencyMatrix: [[0, 1], [1, 0, 0]], loopedVertices: [] }),
-      error => error instanceof ForcingApiError && /square/.test(error.message),
-    )
-  })
-
-  // --- worker failure + backend fallback failure: combined error with both causes ---
-  await withMockFetch(async () => jsonResponse({ error: 'backend down' }, { ok: false, status: 503 }), async () => {
-    registerForcingWorkerFactory(() => new FakeWorker((message, worker) => {
-      setTimeout(() => worker.emit('message', {
-        data: { id: message.id, ok: false, error: { code: 'protocol', message: 'unknown op' } },
-      }), 0)
-    }))
-
-    await assert.rejects(
-      () => computeLoopedForcing({ adjacencyMatrix: PATH_GRAPH, loopedVertices: [] }),
-      error => (
-        error instanceof ForcingApiError
-        && error.message === 'In-browser computation failed and backend fallback is unavailable.'
-        && error.cause?.workerError?.message === 'unknown op'
-        && error.cause?.backendError?.message === 'backend down'
-      ),
-    )
-  })
-
-  // --- typed-array rows (ml-matrix Matrix#data) are accepted and sent as plain arrays ---
-  await withMockFetch(async (url, options) => {
-    const body = JSON.parse(options.body)
-    assert.deepStrictEqual(body.adjacencyMatrix, PATH_GRAPH)
-    return jsonResponse({ result: { number: 1, loopedVertices: [], sets: [[0]] } })
-  }, async () => {
-    registerForcingWorkerFactory(null)
-    const typedRows = PATH_GRAPH.map(row => Float64Array.from(row))
-    const response = await computeLoopedForcing({ adjacencyMatrix: typedRows, loopedVertices: [] })
-    assert.strictEqual(response.result.number, 1)
-  })
+  // --- invalid adjacency matrix: rejects before reaching the worker ---
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: null, loopedVertices: [] }),
+    error => error instanceof ForcingApiError && /must be an array/.test(error.message),
+  )
+  await assert.rejects(
+    () => computeLoopedForcing({ adjacencyMatrix: [[0, 1], [1, 0, 0]], loopedVertices: [] }),
+    error => error instanceof ForcingApiError && /square/.test(error.message),
+  )
 
   registerForcingWorkerFactory(null)
 

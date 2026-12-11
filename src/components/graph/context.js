@@ -18,51 +18,52 @@ import { computeInitialLayout } from '../../lib/layout'
 import { formatLoopAnalysisError } from '../computation-panel-shared'
 import {
   computeLoopBlockingSets,
-  computeLoopedForcing,
   computeLoopForts,
   computeMaximumLoopedForcing,
   isCancelledError,
   registerForcingWorkerFactory,
 } from '../../lib/api'
 import {
-  FORCING_MODES,
-  clampParameter,
-  initialWeights,
-  runForcingStep,
-} from '../../lib/forcing'
+  VARIANTS,
+  allowedForces,
+  applyChosenForce,
+  coloredVerticesOf,
+  completingOrder,
+  getVariant,
+  isFullyColored,
+  makeGraph,
+  normalizeParams,
+  startProcess,
+  stepProcess,
+  usesChosenForces,
+  vertexWeights,
+} from '../../lib/engine/index'
 import {
   ADVANCED_VARIANTS,
   COMPUTE_OPERATIONS,
   COMPUTE_STATUS,
-  MAX_DISPLAYED_MINIMUM_SETS,
   MAX_LOOP_VERTICES,
-  NUMBER_VARIANTS,
-  SET_VARIANTS,
-  clampActiveSetIndex,
+  clampIndex,
   createCacheKey,
-  createNumberVariantConfig,
   createOperationState,
-  createSetsVariantConfig,
   isResultStale,
+  normalizeAdvancedVariant,
 } from '../../lib/forcing-analysis-shared'
+import { useAnalysisWorker } from './use-analysis-worker'
 
 const initialGraph = []
-const createAnalysisWorker = () => new Worker(new URL('../../lib/forcing-analysis-worker.js', import.meta.url))
 
-// Looped forcing / maximum looped forcing / fort / blocking-set analysis run
-// in-browser by default via this worker (see src/lib/forcing/compute-core.js
-// and src/workers/forcing.worker.js), falling back to the backend `/api`
-// endpoints (server.js) only when a worker is unavailable, fails, or times
-// out. This registration happens once at module load so src/lib/api.js -
-// which is also loaded by the plain-Node test harness and so must never
-// reference `Worker`/`import.meta` itself - can use the worker lazily.
+// Forts, blocking sets and maximum looped forcing run in this worker (see
+// src/lib/forcing/compute-core.js and src/workers/forcing.worker.js). The
+// registration happens here, once, because src/lib/api.js is also loaded by
+// the plain-Node test harness and so must never reference
+// `Worker`/`import.meta` itself.
 const FORCING_WORKER_SUPPORTED = typeof Worker !== 'undefined'
 if (FORCING_WORKER_SUPPORTED) {
   registerForcingWorkerFactory(() => new Worker(new URL('../../workers/forcing.worker.js', import.meta.url)))
 }
 
 const ADVANCED_API_CALLS = {
-  [ADVANCED_VARIANTS.LOOPED]: computeLoopedForcing,
   [ADVANCED_VARIANTS.MAXIMUM_LOOPED]: computeMaximumLoopedForcing,
   [ADVANCED_VARIANTS.FORT]: computeLoopForts,
   [ADVANCED_VARIANTS.BLOCKING_SETS]: computeLoopBlockingSets,
@@ -75,6 +76,12 @@ const ADVANCED_API_CALLS = {
 const LAYOUT_WIDTH = 500
 const LAYOUT_HEIGHT = 400
 
+// Delay between steps while playing a forcing process.
+const PLAY_DELAY_MS = 600
+
+const VARIANT_IDS = new Set(VARIANTS.map(variant => variant.id))
+const WEIGHTED_VARIANTS = new Set(['transmission', 'bounded-chain-simultaneous', 'bounded-chain-sequential'])
+
 const GraphContext = createContext({})
 
 export const useGraph = () => useContext(GraphContext)
@@ -85,65 +92,42 @@ export const GraphProvider = ({ children }) => {
 
   // Persisted `adjacency-matrix` localStorage data can become malformed
   // (ragged rows, wrong dimensions) if it was written by an older/buggy
-  // build or corrupted externally. Left unchecked, that reaches the
-  // loop-analysis API and throws "adjacencyMatrix must be square (n x n)."
-  // on every reload. Repair it once on mount to the nearest valid symmetric
-  // square binary matrix (see sanitizeAdjacencyMatrix) rather than resetting
-  // to an empty graph, so a user's existing valid graph is preserved.
+  // build or corrupted externally. Repair it once on mount to the nearest
+  // valid symmetric square binary matrix (see sanitizeAdjacencyMatrix)
+  // rather than resetting to an empty graph, so a user's existing valid
+  // graph is preserved.
   useEffect(() => {
     if (!isValidAdjacencyMatrix(matrix)) {
       setMatrix(sanitizeAdjacencyMatrix(matrix))
     }
     // Intentionally runs once, on mount, to repair whatever was loaded from
     // localStorage; every other matrix update already goes through the
-    // (now-hardened) mutation helpers in matrix-utils.
+    // mutation helpers in matrix-utils.
     // eslint-disable-next-line
   }, [])
 
-  // adjacencyMatrix will be the instance of the Matrix object,
-  // which provides all those calculation helpers. Sanitize defensively here
-  // too (not just in the mount effect above), since `new Matrix(...)` throws
-  // synchronously on a ragged array and the effect above only runs after the
-  // first render.
+  // adjacencyMatrix will be the instance of the Matrix object, which
+  // provides all those calculation helpers. Sanitize defensively here too,
+  // since `new Matrix(...)` throws synchronously on a ragged array and the
+  // effect above only runs after the first render.
   const adjacencyMatrix = useMemo(() => new Matrix(sanitizeAdjacencyMatrix(matrix)), [matrix])
   // ml-matrix stores each row of `adjacencyMatrix.data` as a Float64Array.
-  // Workers, the API client and the forcing helpers expect plain arrays, so
-  // hand them this copy instead of `adjacencyMatrix.data`.
+  // Workers, the API client and the engine get this plain copy instead.
   const adjacencyRows = useMemo(() => adjacencyMatrix.to2DArray(), [adjacencyMatrix])
+  const engineGraph = useMemo(() => makeGraph(adjacencyRows), [adjacencyRows])
   const graph6String = useMemo(() => encodeGraph6(matrix), [matrix])
   const [nodes, setNodes] = useState([])
   const [edges, setEdges] = useState([])
   const [coloredNodes, setColoredNodes] = useState(new Set())
-  const [colorHistory, setColorHistory] = useState([])
   const [color, setColor] = useLocalStorage('node-color', '#a14f92')
   const [nodeSize, setNodeSize] = useLocalStorage('node-size', 4)
   const [autoRedraw, setAutoRedraw] = useLocalStorage('auto-redraw', false)
-  const [forcingMode, setForcingMode] = useLocalStorage('forcing-mode', FORCING_MODES.ZERO)
-  const [alpha, setAlphaState] = useLocalStorage('transmission-alpha', 0.5)
-  const [beta, setBetaState] = useLocalStorage('transmission-beta', 0.5)
   const [drawMode, setDrawMode] = useState(false)
   const [needsFit, setNeedsFit] = useState(false)
-  const [nodeWeights, setNodeWeights] = useState(() => initialWeights(initialGraph.length, new Set()))
-  const [usedTransmissions, setUsedTransmissions] = useState(() => new Set())
   const [showLabels, setShowLabels] = useState(false)
-  const [numberVariant, setNumberVariant] = useLocalStorage('forcing-number-variant', NUMBER_VARIANTS.FAULT_TOLERANT)
-  const [setVariant, setSetVariant] = useLocalStorage('minimum-set-variant', SET_VARIANTS.STANDARD)
-  const [numberComputation, setNumberComputation] = useState(() => createOperationState())
-  const [setsComputation, setSetsComputation] = useState(() => createOperationState())
-  const [activeMinimumSetIndex, setActiveMinimumSetIndex] = useState(0)
-  const [loopVariant, setLoopVariant] = useLocalStorage('loop-analysis-variant', ADVANCED_VARIANTS.LOOPED)
-  const [loopComputation, setLoopComputation] = useState(() => createOperationState())
-  const numberCacheRef = useRef(new Map())
-  const setsCacheRef = useRef(new Map())
-  const loopCacheRef = useRef(new Map())
-  const numberWorkerRef = useRef(null)
-  const setsWorkerRef = useRef(null)
-  const loopRequestRef = useRef(null)
-  const numberTimerRef = useRef(null)
-  const setsTimerRef = useRef(null)
-  const loopTimerRef = useRef(null)
-  const { backendAvailable, loopConfiguration } = useApp()
-  
+  const { loopConfiguration } = useApp()
+  const { loopedVertices } = loopConfiguration
+
   useEffect(() => {
     setNodes(prev => {
       const prevMap = new Map(prev.map(n => [n.id, n]))
@@ -174,67 +158,180 @@ export const GraphProvider = ({ children }) => {
     })
   }, [adjacencyMatrix.rows, setLoopedVertices])
 
-  useEffect(() => {
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map()
-      for (let i = 0; i < adjacencyMatrix.rows; i += 1) {
-        const defaultWeight = coloredNodes.has(i) ? 1 : 0
-        nextWeights.set(i, prevWeights.has(i) ? prevWeights.get(i) : defaultWeight)
-      }
-      return nextWeights
+
+  // -------------------------------------------------------------------------
+  // Selected variant and its parameters
+  // -------------------------------------------------------------------------
+
+  const [storedVariantId, setStoredVariantId] = useLocalStorage('forcing-variant', 'standard')
+  // Raw parameter inputs per variant, e.g. { transmission: { alpha: '0.5' } },
+  // so switching variants keeps each one's settings.
+  const [paramInputs, setParamInputs] = useLocalStorage('forcing-variant-params', {})
+  const variantId = VARIANT_IDS.has(storedVariantId) ? storedVariantId : 'standard'
+  const variant = getVariant(variantId)
+  const variantInputs = useMemo(() => {
+    const inputs = paramInputs && typeof paramInputs === 'object' ? paramInputs[variantId] : null
+    return inputs && typeof inputs === 'object' ? inputs : {}
+  }, [paramInputs, variantId])
+  const paramsKey = JSON.stringify(normalizeParams(variantId, { ...variantInputs, loopedVertices: [...loopedVertices] }))
+  // Parsed from the key so the object only changes when a value does.
+  const params = useMemo(() => JSON.parse(paramsKey), [paramsKey])
+
+  const setParamInput = useCallback((key, value) => {
+    setParamInputs(prev => {
+      const all = prev && typeof prev === 'object' ? prev : {}
+      return { ...all, [variantId]: { ...(all[variantId] || {}), [key]: value } }
     })
-  }, [adjacencyMatrix, coloredNodes])
+  }, [setParamInputs, variantId])
 
   useEffect(() => {
+    if (WEIGHTED_VARIANTS.has(variantId)) setShowLabels(true)
+  }, [variantId])
+
+  // -------------------------------------------------------------------------
+  // The forcing process on screen
+  // -------------------------------------------------------------------------
+
+  // Engine state for the coloring on screen, or null when the coloring was
+  // just edited by hand (the process then starts from that coloring).
+  const [processState, setProcessState] = useState(null)
+  const [colorHistory, setColorHistory] = useState([])
+  const [lastForces, setLastForces] = useState([])
+  const [playing, setPlaying] = useState(false)
+  const [playMessage, setPlayMessage] = useState(null)
+  const playQueueRef = useRef(null)
+
+  const currentState = useMemo(() => {
+    if (processState && processState.colored.length === engineGraph.n) return processState
+    return startProcess(engineGraph, variantId, params, [...coloredNodes].filter(v => v < engineGraph.n))
+  }, [processState, engineGraph, variantId, params, coloredNodes])
+
+  const stopPlaying = useCallback(() => {
+    setPlaying(false)
+    playQueueRef.current = null
+  }, [])
+
+  // Hand edits, a new graph or a new variant start a fresh process.
+  const restartProcess = useCallback(() => {
+    setProcessState(null)
+    setLastForces([])
+    setPlayMessage(null)
+    stopPlaying()
+  }, [stopPlaying])
+
+  useEffect(() => {
+    setProcessState(null)
     setColorHistory([])
-    setUsedTransmissions(new Set())
-    if (forcingMode !== FORCING_MODES.TRANSMISSION) {
-      setNodeWeights(initialWeights(adjacencyMatrix.rows, coloredNodes))
-      setShowLabels(false)
-      return
-    }
+    setLastForces([])
+    setPlayMessage(null)
+    stopPlaying()
+  }, [engineGraph, variantId, paramsKey, stopPlaying])
 
-    setShowLabels(true)
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map()
-      for (let i = 0; i < adjacencyMatrix.rows; i += 1) {
-        const currentWeight = prevWeights.get(i) || 0
-        nextWeights.set(i, coloredNodes.has(i) ? Math.max(1, currentWeight) : currentWeight)
+  const applyNextState = useCallback((nextState, forces) => {
+    setColorHistory(prev => [...prev, { coloredNodes, processState: currentState, lastForces }])
+    setProcessState(nextState)
+    setColoredNodes(coloredVerticesOf(nextState))
+    setLastForces(forces)
+  }, [coloredNodes, currentState, lastForces])
+
+  // One round of the selected rule. Returns false when the round changes
+  // nothing. (Power domination's first round always counts: it moves the
+  // process on to the zero forcing rounds even if it colors nothing.)
+  const colorStep = useCallback(() => {
+    setPlayMessage(null)
+    const { forces, state } = stepProcess(engineGraph, variantId, params, currentState)
+    if (forces.length === 0 && state.dominated === currentState.dominated) return false
+    applyNextState(state, forces)
+    return true
+  }, [applyNextState, currentState, engineGraph, params, variantId])
+
+  // Forces the user can pick from (sequential bounded chain rule).
+  const choosesForces = usesChosenForces(variantId)
+  const availableForces = useMemo(() => (
+    choosesForces ? allowedForces(engineGraph, variantId, params, currentState) : []
+  ), [choosesForces, currentState, engineGraph, params, variantId])
+
+  const chooseForce = useCallback(force => {
+    setPlayMessage(null)
+    applyNextState(applyChosenForce(engineGraph, variantId, params, currentState, force), [force])
+  }, [applyNextState, currentState, engineGraph, params, variantId])
+
+  const stepBack = useCallback(() => {
+    if (colorHistory.length === 0) return
+    const prev = colorHistory[colorHistory.length - 1]
+    setColorHistory(h => h.slice(0, -1))
+    setColoredNodes(new Set(prev.coloredNodes))
+    setProcessState(prev.processState)
+    setLastForces(prev.lastForces)
+    setPlayMessage(null)
+    stopPlaying()
+  }, [colorHistory, stopPlaying])
+
+  const startPlaying = useCallback(() => {
+    playQueueRef.current = null
+    setPlayMessage(null)
+    setPlaying(true)
+  }, [])
+
+  // While playing, take one step every PLAY_DELAY_MS until nothing changes.
+  // The sequential rule plays an order that colors every vertex, found when
+  // Play starts.
+  useEffect(() => {
+    if (!playing) return undefined
+    const timer = window.setTimeout(() => {
+      if (choosesForces) {
+        if (playQueueRef.current === null) {
+          let order = null
+          try {
+            order = completingOrder(engineGraph, variantId, params, currentState)
+          } catch (error) {
+            setPlayMessage(error.message)
+            stopPlaying()
+            return
+          }
+          if (!order) {
+            setPlayMessage(isFullyColored(currentState)
+              ? null
+              : 'No order of forces colors every vertex from here.')
+            stopPlaying()
+            return
+          }
+          playQueueRef.current = order
+        }
+        const next = playQueueRef.current.shift()
+        if (!next) {
+          stopPlaying()
+          return
+        }
+        chooseForce(next)
+        return
       }
-      return nextWeights
-    })
-  }, [forcingMode])
+      if (!colorStep()) stopPlaying()
+    }, PLAY_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [playing, currentState, choosesForces, chooseForce, colorStep, engineGraph, params, stopPlaying, variantId])
+
+  const weights = useMemo(() => vertexWeights(variantId, currentState), [currentState, variantId])
 
   const colorNode = useCallback(i => {
-    setColoredNodes(new Set([...coloredNodes, i]))
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map(prevWeights)
-      nextWeights.set(i, forcingMode === FORCING_MODES.TRANSMISSION
-        ? Math.max(1, nextWeights.get(i) || 0)
-        : 1)
-      return nextWeights
-    })
-  }, [coloredNodes, forcingMode])
+    setColoredNodes(prev => new Set([...prev, i]))
+    restartProcess()
+  }, [restartProcess])
 
   const uncolorNode = useCallback(i => {
-    let _coloredNodes = new Set([...coloredNodes])
-    if (_coloredNodes.has(i)) {
-      _coloredNodes.delete(i)
-    }
-    setColoredNodes(_coloredNodes)
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map(prevWeights)
-      nextWeights.set(i, 0)
-      return nextWeights
+    setColoredNodes(prev => {
+      const next = new Set(prev)
+      next.delete(i)
+      return next
     })
-  }, [coloredNodes])
+    restartProcess()
+  }, [restartProcess])
 
-  const uncolorAllNodes = () => {
+  const uncolorAllNodes = useCallback(() => {
     setColorHistory([])
     setColoredNodes(new Set())
-    setNodeWeights(initialWeights(adjacencyMatrix.rows, new Set()))
-    setUsedTransmissions(new Set())
-  }
+    restartProcess()
+  }, [restartProcess])
 
   const neighbors = useCallback(i => {
     let neighbors = new Set([i])
@@ -255,122 +352,144 @@ export const GraphProvider = ({ children }) => {
   }, [coloredNodes, colorNode, uncolorNode])
 
   const toggleNeighborhoodColor = useCallback(id => {
-    const _coloredNodes = new Set([...coloredNodes])
-    if (_coloredNodes.has(id)) {
-      [...neighbors(id)].forEach(i => {
-        _coloredNodes.delete(i)
-      })
-      setColoredNodes(new Set(_coloredNodes))
-      setNodeWeights(prevWeights => {
-        const nextWeights = new Map(prevWeights)
-        ;[...neighbors(id)].forEach(i => nextWeights.set(i, 0))
-        return nextWeights
-      })
-      return
-    }
-    const nextColoredNodes = new Set([...coloredNodes, id, ...neighbors(id)])
-    setColoredNodes(nextColoredNodes)
-    setNodeWeights(prevWeights => {
-      const nextWeights = new Map(prevWeights)
-      ;[...nextColoredNodes].forEach(i => {
-        nextWeights.set(i, forcingMode === FORCING_MODES.TRANSMISSION
-          ? Math.max(1, nextWeights.get(i) || 0)
-          : 1)
-      })
-      return nextWeights
+    const hood = neighbors(id)
+    setColoredNodes(prev => {
+      const next = new Set(prev)
+      if (prev.has(id)) {
+        hood.forEach(i => next.delete(i))
+      } else {
+        hood.forEach(i => next.add(i))
+      }
+      return next
     })
-  }, [coloredNodes, neighbors, forcingMode])
+    restartProcess()
+  }, [neighbors, restartProcess])
 
-  const setTransmissionAlpha = useCallback(value => {
-    setAlphaState(clampParameter(value, 0.5))
-  }, [])
+  // Colors exactly `vertices`, e.g. a minimum forcing set from the analysis
+  // panel, optionally playing the process from there.
+  const loadColoring = useCallback((vertices, { play = false } = {}) => {
+    setColorHistory([])
+    setColoredNodes(new Set(vertices))
+    restartProcess()
+    if (play) startPlaying()
+  }, [restartProcess, startPlaying])
 
-  const setTransmissionBeta = useCallback(value => {
-    setBetaState(clampParameter(value, 0.5))
-  }, [])
+  // -------------------------------------------------------------------------
+  // Analysis: minimum forcing sets for the selected variant
+  // -------------------------------------------------------------------------
 
-  const setMode = useCallback(mode => {
-    setForcingMode(mode)
-  }, [])
-
-  const numberVariantConfig = useMemo(() => createNumberVariantConfig({
-    variant: numberVariant,
-    alpha,
-    beta,
-  }), [numberVariant, alpha, beta])
-
-  const setsVariantConfig = useMemo(() => createSetsVariantConfig(setVariant), [setVariant])
-
-  const numberCacheKey = useMemo(() => createCacheKey({
+  const variantWorker = useAnalysisWorker('Unable to compute minimum forcing sets.')
+  const variantComputation = variantWorker.state
+  const variantCacheKey = useMemo(() => createCacheKey({
     graph6String,
-    operation: COMPUTE_OPERATIONS.NUMBER,
-    ...numberVariantConfig,
-  }), [graph6String, numberVariantConfig])
+    operation: COMPUTE_OPERATIONS.VARIANT,
+    variant: variantId,
+    params,
+  }), [graph6String, params, variantId])
 
-  const setsCacheKey = useMemo(() => createCacheKey({
+  const runVariantComputation = useCallback(() => {
+    variantWorker.run(COMPUTE_OPERATIONS.VARIANT, {
+      adjacencyData: adjacencyRows,
+      variant: variantId,
+      params,
+      reportProgress: true,
+    }, variantCacheKey)
+  }, [adjacencyRows, params, variantCacheKey, variantId, variantWorker.run])
+
+  const variantResult = variantComputation.result
+  const variantResultStale = isResultStale(variantComputation.resultKey, variantCacheKey)
+  const orbits = useMemo(() => variantResult?.orbits || [], [variantResult])
+  // The stored sets of each orbit, in the order the search found them.
+  const orbitMembers = useMemo(() => {
+    const members = orbits.map(() => [])
+    if (!variantResult) return members
+    variantResult.sets.forEach((set, i) => {
+      const orbit = variantResult.orbitOfSet[i]
+      if (members[orbit]) members[orbit].push(set)
+    })
+    return members
+  }, [orbits, variantResult])
+
+  const [orbitIndex, setOrbitIndex] = useState(0)
+  const [memberIndex, setMemberIndex] = useState(0)
+  const [showWholeOrbit, setShowWholeOrbit] = useState(false)
+
+  useEffect(() => {
+    setOrbitIndex(0)
+    setMemberIndex(0)
+  }, [variantResult])
+
+  const activeOrbitIndex = clampIndex(orbitIndex, orbits.length)
+  const activeMembers = orbitMembers[activeOrbitIndex] || []
+  const activeMemberIndex = clampIndex(memberIndex, activeMembers.length)
+  const activeSet = useMemo(() => {
+    if (variantResultStale || orbits.length === 0) return []
+    return showWholeOrbit
+      ? (activeMembers[activeMemberIndex] || [])
+      : orbits[activeOrbitIndex].representative
+  }, [activeMemberIndex, activeMembers, activeOrbitIndex, orbits, showWholeOrbit, variantResultStale])
+
+  const stepOrbit = useCallback(delta => {
+    setOrbitIndex(prev => clampIndex(prev + delta, orbits.length))
+    setMemberIndex(0)
+  }, [orbits.length])
+
+  const stepMember = useCallback(delta => {
+    setMemberIndex(prev => clampIndex(prev + delta, activeMembers.length))
+  }, [activeMembers.length])
+
+  // -------------------------------------------------------------------------
+  // Analysis: maximum nullity
+  // -------------------------------------------------------------------------
+
+  const nullityWorker = useAnalysisWorker('Unable to compute the maximum nullity.')
+  const nullityCacheKey = useMemo(() => createCacheKey({
     graph6String,
-    operation: COMPUTE_OPERATIONS.SETS,
-    ...setsVariantConfig,
-  }), [graph6String, setsVariantConfig])
+    operation: COMPUTE_OPERATIONS.MAXIMUM_NULLITY,
+  }), [graph6String])
+
+  const runNullityComputation = useCallback(() => {
+    nullityWorker.run(COMPUTE_OPERATIONS.MAXIMUM_NULLITY, { adjacencyData: adjacencyRows, graph6String }, nullityCacheKey)
+  }, [adjacencyRows, graph6String, nullityCacheKey, nullityWorker.run])
+
+  // -------------------------------------------------------------------------
+  // Analysis: forts, blocking sets and maximum looped forcing
+  // -------------------------------------------------------------------------
+
+  const [storedLoopVariant, setLoopVariant] = useLocalStorage('loop-analysis-variant', ADVANCED_VARIANTS.FORT)
+  const loopVariant = normalizeAdvancedVariant(storedLoopVariant)
+  const [loopComputation, setLoopComputation] = useState(() => createOperationState())
+  const loopCacheRef = useRef(new Map())
+  const loopRequestRef = useRef(null)
+  const loopTimerRef = useRef(null)
 
   const loopCacheKey = useMemo(() => createCacheKey({
     graph6String,
     operation: loopVariant,
     variant: loopVariant,
-    loopedVertices: loopConfiguration.loopedVertices,
-  }), [graph6String, loopVariant, loopConfiguration.loopedVertices])
+    loopedVertices: loopVariant === ADVANCED_VARIANTS.MAXIMUM_LOOPED ? null : loopedVertices,
+  }), [graph6String, loopVariant, loopedVertices])
 
-  const clearElapsedTimer = useCallback(timerRef => {
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
-
-  const terminateWorker = useCallback(workerRef => {
-    if (workerRef.current) {
-      workerRef.current.terminate()
-      workerRef.current = null
-    }
-  }, [])
-
-  const cancelNumberComputation = useCallback(() => {
-    terminateWorker(numberWorkerRef)
-    clearElapsedTimer(numberTimerRef)
-    setNumberComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.CANCELLED,
-    }))
-  }, [clearElapsedTimer, terminateWorker])
-
-  const cancelSetsComputation = useCallback(() => {
-    terminateWorker(setsWorkerRef)
-    clearElapsedTimer(setsTimerRef)
-    setSetsComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.CANCELLED,
-    }))
-  }, [clearElapsedTimer, terminateWorker])
-
-  const cancelLoopComputation = useCallback(() => {
+  const stopLoopRequest = useCallback(() => {
     if (loopRequestRef.current) {
       loopRequestRef.current.abort()
       loopRequestRef.current = null
     }
-    clearElapsedTimer(loopTimerRef)
-    setLoopComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.CANCELLED,
-    }))
-  }, [clearElapsedTimer])
+    if (loopTimerRef.current) {
+      window.clearInterval(loopTimerRef.current)
+      loopTimerRef.current = null
+    }
+  }, [])
+
+  const cancelLoopComputation = useCallback(() => {
+    stopLoopRequest()
+    setLoopComputation(prev => ({ ...prev, status: COMPUTE_STATUS.CANCELLED }))
+  }, [stopLoopRequest])
 
   const runLoopComputation = useCallback(() => {
+    stopLoopRequest()
+
     if (adjacencyMatrix.rows > MAX_LOOP_VERTICES) {
-      if (loopRequestRef.current) {
-        loopRequestRef.current.abort()
-        loopRequestRef.current = null
-      }
-      clearElapsedTimer(loopTimerRef)
       setLoopComputation(prev => ({
         ...prev,
         status: COMPUTE_STATUS.ERROR,
@@ -382,71 +501,43 @@ export const GraphProvider = ({ children }) => {
 
     const cachedResult = loopCacheRef.current.get(loopCacheKey)
     if (cachedResult) {
-      // A request for another configuration may still be running; stop it
-      // so its late result can't overwrite the cached one shown here.
-      if (loopRequestRef.current) {
-        loopRequestRef.current.abort()
-        loopRequestRef.current = null
-      }
-      clearElapsedTimer(loopTimerRef)
-      setLoopComputation({
-        status: COMPUTE_STATUS.SUCCESS,
-        result: cachedResult,
-        resultKey: loopCacheKey,
-        error: null,
-        elapsedMs: 0,
-      })
+      setLoopComputation({ ...createOperationState(), status: COMPUTE_STATUS.SUCCESS, result: cachedResult, resultKey: loopCacheKey })
       return
     }
-
-    if (loopRequestRef.current) {
-      loopRequestRef.current.abort()
-    }
-    clearElapsedTimer(loopTimerRef)
 
     const controller = new AbortController()
     loopRequestRef.current = controller
     const startedAt = Date.now()
+    const requestKey = loopCacheKey
+    const requestVariant = loopVariant
 
-    setLoopComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.RUNNING,
-      error: null,
-      elapsedMs: 0,
-    }))
+    setLoopComputation(prev => ({ ...prev, status: COMPUTE_STATUS.RUNNING, error: null, elapsedMs: 0 }))
 
     loopTimerRef.current = window.setInterval(() => {
       setLoopComputation(prev => (
-        prev.status === COMPUTE_STATUS.RUNNING
-          ? { ...prev, elapsedMs: Date.now() - startedAt }
-          : prev
+        prev.status === COMPUTE_STATUS.RUNNING ? { ...prev, elapsedMs: Date.now() - startedAt } : prev
       ))
     }, 100)
 
-    const runComputation = ADVANCED_API_CALLS[loopVariant]
-
-    runComputation({
+    ADVANCED_API_CALLS[requestVariant]({
       adjacencyMatrix: adjacencyRows,
-      loopedVertices: loopConfiguration.loopedVertices,
+      loopedVertices,
       signal: controller.signal,
     }).then(response => {
       if (loopRequestRef.current !== controller) return
-      loopRequestRef.current = null
-      clearElapsedTimer(loopTimerRef)
-      const elapsedMs = Date.now() - startedAt
-      loopCacheRef.current.set(loopCacheKey, response.result)
+      stopLoopRequest()
+      loopCacheRef.current.set(requestKey, response.result)
       setLoopComputation({
+        ...createOperationState(),
         status: COMPUTE_STATUS.SUCCESS,
-        result: response.result,
-        resultKey: loopCacheKey,
-        error: null,
-        elapsedMs,
+        result: { ...response.result, variant: requestVariant },
+        resultKey: requestKey,
+        elapsedMs: Date.now() - startedAt,
       })
     }).catch(error => {
       // If cancelled, cancelLoopComputation already set CANCELLED status.
       if (isCancelledError(error) || loopRequestRef.current !== controller) return
-      loopRequestRef.current = null
-      clearElapsedTimer(loopTimerRef)
+      stopLoopRequest()
       setLoopComputation(prev => ({
         ...prev,
         status: COMPUTE_STATUS.ERROR,
@@ -454,265 +545,13 @@ export const GraphProvider = ({ children }) => {
         elapsedMs: Date.now() - startedAt,
       }))
     })
-  }, [adjacencyRows, adjacencyMatrix.rows, clearElapsedTimer, loopCacheKey, loopConfiguration.loopedVertices, loopVariant])
+  }, [adjacencyMatrix.rows, adjacencyRows, loopCacheKey, loopVariant, loopedVertices, stopLoopRequest])
 
-  const runNumberComputation = useCallback(() => {
-    const cachedResult = numberCacheRef.current.get(numberCacheKey)
-    if (cachedResult) {
-      terminateWorker(numberWorkerRef)
-      clearElapsedTimer(numberTimerRef)
-      setNumberComputation({
-        status: COMPUTE_STATUS.SUCCESS,
-        result: cachedResult,
-        resultKey: numberCacheKey,
-        error: null,
-        elapsedMs: 0,
-      })
-      return
-    }
+  useEffect(() => stopLoopRequest, [stopLoopRequest])
 
-    terminateWorker(numberWorkerRef)
-    clearElapsedTimer(numberTimerRef)
-
-    const worker = createAnalysisWorker()
-    const startedAt = Date.now()
-    numberWorkerRef.current = worker
-
-    setNumberComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.RUNNING,
-      error: null,
-      elapsedMs: 0,
-    }))
-
-    numberTimerRef.current = window.setInterval(() => {
-      setNumberComputation(prev => (
-        prev.status === COMPUTE_STATUS.RUNNING
-          ? { ...prev, elapsedMs: Date.now() - startedAt }
-          : prev
-      ))
-    }, 100)
-
-    worker.addEventListener('message', event => {
-      terminateWorker(numberWorkerRef)
-      clearElapsedTimer(numberTimerRef)
-      const elapsedMs = Date.now() - startedAt
-
-      if (event.data?.status === 'success') {
-        numberCacheRef.current.set(numberCacheKey, event.data.result)
-        setNumberComputation({
-          status: COMPUTE_STATUS.SUCCESS,
-          result: event.data.result,
-          resultKey: numberCacheKey,
-          error: null,
-          elapsedMs,
-        })
-        return
-      }
-
-      setNumberComputation(prev => ({
-        ...prev,
-        status: COMPUTE_STATUS.ERROR,
-        error: event.data?.error || 'Unable to compute the requested value.',
-        elapsedMs,
-      }))
-    }, { once: true })
-
-    worker.addEventListener('error', () => {
-      terminateWorker(numberWorkerRef)
-      clearElapsedTimer(numberTimerRef)
-      setNumberComputation(prev => ({
-        ...prev,
-        status: COMPUTE_STATUS.ERROR,
-        error: 'Unable to compute the requested value.',
-      }))
-    }, { once: true })
-
-    worker.postMessage({
-      operation: COMPUTE_OPERATIONS.NUMBER,
-      payload: {
-        adjacencyData: adjacencyRows,
-        graph6String,
-        ...numberVariantConfig,
-      },
-    })
-  }, [
-    adjacencyRows,
-    clearElapsedTimer,
-    graph6String,
-    numberCacheKey,
-    numberVariantConfig,
-    terminateWorker,
-  ])
-
-  const runSetsComputation = useCallback(() => {
-    const cachedResult = setsCacheRef.current.get(setsCacheKey)
-    if (cachedResult) {
-      terminateWorker(setsWorkerRef)
-      clearElapsedTimer(setsTimerRef)
-      setActiveMinimumSetIndex(0)
-      setSetsComputation({
-        status: COMPUTE_STATUS.SUCCESS,
-        result: cachedResult,
-        resultKey: setsCacheKey,
-        error: null,
-        elapsedMs: 0,
-      })
-      return
-    }
-
-    terminateWorker(setsWorkerRef)
-    clearElapsedTimer(setsTimerRef)
-
-    const worker = createAnalysisWorker()
-    const startedAt = Date.now()
-    setsWorkerRef.current = worker
-
-    setSetsComputation(prev => ({
-      ...prev,
-      status: COMPUTE_STATUS.RUNNING,
-      error: null,
-      elapsedMs: 0,
-    }))
-
-    setsTimerRef.current = window.setInterval(() => {
-      setSetsComputation(prev => (
-        prev.status === COMPUTE_STATUS.RUNNING
-          ? { ...prev, elapsedMs: Date.now() - startedAt }
-          : prev
-      ))
-    }, 100)
-
-    worker.addEventListener('message', event => {
-      terminateWorker(setsWorkerRef)
-      clearElapsedTimer(setsTimerRef)
-      const elapsedMs = Date.now() - startedAt
-
-      if (event.data?.status === 'success') {
-        setsCacheRef.current.set(setsCacheKey, event.data.result)
-        setActiveMinimumSetIndex(0)
-        setSetsComputation({
-          status: COMPUTE_STATUS.SUCCESS,
-          result: event.data.result,
-          resultKey: setsCacheKey,
-          error: null,
-          elapsedMs,
-        })
-        return
-      }
-
-      setSetsComputation(prev => ({
-        ...prev,
-        status: COMPUTE_STATUS.ERROR,
-        error: event.data?.error || 'Unable to compute minimum forcing sets.',
-        elapsedMs,
-      }))
-    }, { once: true })
-
-    worker.addEventListener('error', () => {
-      terminateWorker(setsWorkerRef)
-      clearElapsedTimer(setsTimerRef)
-      setSetsComputation(prev => ({
-        ...prev,
-        status: COMPUTE_STATUS.ERROR,
-        error: 'Unable to compute minimum forcing sets.',
-      }))
-    }, { once: true })
-
-    worker.postMessage({
-      operation: COMPUTE_OPERATIONS.SETS,
-      payload: {
-        adjacencyData: adjacencyRows,
-        cap: MAX_DISPLAYED_MINIMUM_SETS,
-        ...setsVariantConfig,
-      },
-    })
-  }, [
-    adjacencyRows,
-    clearElapsedTimer,
-    setsCacheKey,
-    setsVariantConfig,
-    terminateWorker,
-  ])
-
-  useEffect(() => () => {
-    terminateWorker(numberWorkerRef)
-    terminateWorker(setsWorkerRef)
-    clearElapsedTimer(numberTimerRef)
-    clearElapsedTimer(setsTimerRef)
-    clearElapsedTimer(loopTimerRef)
-    if (loopRequestRef.current) {
-      loopRequestRef.current.abort()
-      loopRequestRef.current = null
-    }
-  }, [clearElapsedTimer, terminateWorker])
-
-  const numberResultStale = useMemo(
-    () => isResultStale(numberComputation.resultKey, numberCacheKey),
-    [numberComputation.resultKey, numberCacheKey],
-  )
-
-  const setsResultStale = useMemo(
-    () => isResultStale(setsComputation.resultKey, setsCacheKey),
-    [setsComputation.resultKey, setsCacheKey],
-  )
-
-  const loopResultStale = useMemo(
-    () => isResultStale(loopComputation.resultKey, loopCacheKey),
-    [loopComputation.resultKey, loopCacheKey],
-  )
-
-  const displayedMinimumSets = setsComputation.result?.sets || []
-  const clampedActiveMinimumSetIndex = clampActiveSetIndex(activeMinimumSetIndex, displayedMinimumSets.length)
-
-  useEffect(() => {
-    if (clampedActiveMinimumSetIndex !== activeMinimumSetIndex) {
-      setActiveMinimumSetIndex(clampedActiveMinimumSetIndex)
-    }
-  }, [activeMinimumSetIndex, clampedActiveMinimumSetIndex])
-
-  const activeMinimumSet = useMemo(() => (
-    setsResultStale ? [] : (displayedMinimumSets[clampedActiveMinimumSetIndex] || [])
-  ), [clampedActiveMinimumSetIndex, displayedMinimumSets, setsResultStale])
-
-  const stepToPreviousMinimumSet = useCallback(() => {
-    setActiveMinimumSetIndex(prev => clampActiveSetIndex(prev - 1, displayedMinimumSets.length))
-  }, [displayedMinimumSets.length])
-
-  const stepToNextMinimumSet = useCallback(() => {
-    setActiveMinimumSetIndex(prev => clampActiveSetIndex(prev + 1, displayedMinimumSets.length))
-  }, [displayedMinimumSets.length])
-
-  const colorStep = useCallback(() => {
-    setColorHistory(prev => [...prev, {
-      coloredNodes: new Set(coloredNodes),
-      nodeWeights: new Map(nodeWeights),
-      usedTransmissions: new Set(usedTransmissions),
-    }])
-    const stepResult = runForcingStep({
-      mode: forcingMode,
-      adjacencyData: adjacencyRows,
-      coloredNodes,
-      nodeWeights,
-      alpha,
-      beta,
-      usedTransmissions,
-    })
-    setColoredNodes(stepResult.coloredNodes)
-    setNodeWeights(stepResult.nodeWeights)
-    if (stepResult.usedTransmissions) {
-      setUsedTransmissions(stepResult.usedTransmissions)
-    }
-  }, [adjacencyRows, coloredNodes, nodeWeights, usedTransmissions, forcingMode, alpha, beta])
-
-  const stepBack = useCallback(() => {
-    if (colorHistory.length === 0) return
-    const prev = colorHistory[colorHistory.length - 1]
-    setColorHistory(h => h.slice(0, -1))
-    setColoredNodes(new Set(prev.coloredNodes))
-    setNodeWeights(new Map(prev.nodeWeights))
-    setUsedTransmissions(new Set(prev.usedTransmissions || []))
-  }, [colorHistory])
+  // -------------------------------------------------------------------------
+  // Editing the graph
+  // -------------------------------------------------------------------------
 
   const toggleDrawMode = useCallback(() => setDrawMode(d => !d), [])
 
@@ -723,9 +562,7 @@ export const GraphProvider = ({ children }) => {
   // Explicit "redraw" action. This intentionally reuses the exact same
   // layout algorithm/parameters (computeInitialLayout) used to place the
   // graph on first display, so a redraw always reproduces the same
-  // deterministic balancing regardless of the Auto Redraw toggle. It works
-  // whether Auto Redraw is on or off, and never depends on or mutates the
-  // continuous physics-simulation state used for Auto Redraw.
+  // deterministic balancing regardless of the Auto Redraw toggle.
   const triggerManualRedraw = useCallback(() => {
     setNodes(prev => {
       if (!prev.length) return prev
@@ -747,8 +584,6 @@ export const GraphProvider = ({ children }) => {
     setEdges([])
     setColorHistory([])
     setColoredNodes(new Set())
-    setNodeWeights(initialWeights(0, new Set()))
-    setUsedTransmissions(new Set())
     setDrawMode(false)
   }, [setMatrix, setLoopedVertices])
 
@@ -795,7 +630,6 @@ export const GraphProvider = ({ children }) => {
         setMatrix,
         colorNode,
         coloredNodes,
-        nodeWeights,
         toggleNodeColor,
         toggleNeighborhoodColor,
         uncolorAllNodes,
@@ -809,14 +643,27 @@ export const GraphProvider = ({ children }) => {
         needsFit,
         clearNeedsFit,
         resetGraph,
+        loadColoring,
         forcing: {
-          modes: FORCING_MODES,
-          mode: forcingMode,
-          setMode,
-          alpha,
-          beta,
-          setAlpha: setTransmissionAlpha,
-          setBeta: setTransmissionBeta,
+          variants: VARIANTS,
+          variant,
+          variantId,
+          setVariantId: setStoredVariantId,
+          params,
+          paramInputs: variantInputs,
+          setParamInput,
+          weights,
+          lastForces,
+          choosesForces,
+          availableForces,
+          chooseForce,
+          playing,
+          play: startPlaying,
+          pause: stopPlaying,
+          playMessage,
+          complete: isFullyColored(currentState),
+          loopedVertices,
+          toggleLoopedVertex: loopConfiguration.toggleLoopedVertex,
         },
         settings: {
           color,
@@ -829,35 +676,34 @@ export const GraphProvider = ({ children }) => {
           toggleShowLabels,
         },
         analysis: {
-          constants: {
-            maxDisplayedMinimumSets: MAX_DISPLAYED_MINIMUM_SETS,
-          },
-          number: {
-            variant: numberVariant,
-            setVariant: setNumberVariant,
-            status: numberComputation.status,
-            elapsedMs: numberComputation.elapsedMs,
-            result: numberComputation.result,
-            error: numberComputation.error,
-            stale: numberResultStale,
-            compute: runNumberComputation,
-            cancel: cancelNumberComputation,
-          },
           sets: {
-            variant: setVariant,
-            setVariant: setSetVariant,
-            status: setsComputation.status,
-            elapsedMs: setsComputation.elapsedMs,
-            result: setsComputation.result,
-            error: setsComputation.error,
-            stale: setsResultStale,
-            activeIndex: clampedActiveMinimumSetIndex,
-            activeSet: activeMinimumSet,
-            setActiveIndex: setActiveMinimumSetIndex,
-            previous: stepToPreviousMinimumSet,
-            next: stepToNextMinimumSet,
-            compute: runSetsComputation,
-            cancel: cancelSetsComputation,
+            status: variantComputation.status,
+            elapsedMs: variantComputation.elapsedMs,
+            progress: variantComputation.progress,
+            result: variantResult,
+            error: variantComputation.error,
+            stale: variantResultStale,
+            compute: runVariantComputation,
+            cancel: variantWorker.cancel,
+            orbitIndex: activeOrbitIndex,
+            orbitMembers: activeMembers,
+            memberIndex: activeMemberIndex,
+            showWholeOrbit,
+            setShowWholeOrbit,
+            previousOrbit: () => stepOrbit(-1),
+            nextOrbit: () => stepOrbit(1),
+            previousMember: () => stepMember(-1),
+            nextMember: () => stepMember(1),
+            activeSet,
+          },
+          nullity: {
+            status: nullityWorker.state.status,
+            elapsedMs: nullityWorker.state.elapsedMs,
+            result: nullityWorker.state.result,
+            error: nullityWorker.state.error,
+            stale: isResultStale(nullityWorker.state.resultKey, nullityCacheKey),
+            compute: runNullityComputation,
+            cancel: nullityWorker.cancel,
           },
           loop: {
             variant: loopVariant,
@@ -866,12 +712,11 @@ export const GraphProvider = ({ children }) => {
             elapsedMs: loopComputation.elapsedMs,
             result: loopComputation.result,
             error: loopComputation.error,
-            stale: loopResultStale,
+            stale: isResultStale(loopComputation.resultKey, loopCacheKey),
             compute: runLoopComputation,
             cancel: cancelLoopComputation,
-            backendAvailable,
             workerSupported: FORCING_WORKER_SUPPORTED,
-            loopedVertices: loopConfiguration.loopedVertices,
+            loopedVertices,
             toggleLoopedVertex: loopConfiguration.toggleLoopedVertex,
             clearLoopedVertices: loopConfiguration.clearLoopedVertices,
           },

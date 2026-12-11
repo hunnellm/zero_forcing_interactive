@@ -42,7 +42,10 @@ self.addEventListener('message', event => {
   }
 
   const { id, op, payload, timeoutMs } = data
-  const deadlineAt = Date.now() + (Number.isFinite(timeoutMs) ? timeoutMs : DEFAULT_TIMEOUT_MS)
+  // timeoutMs: null means no time limit (the UI's Cancel button stops it).
+  const deadlineAt = timeoutMs === null
+    ? Infinity
+    : Date.now() + (Number.isFinite(timeoutMs) ? timeoutMs : DEFAULT_TIMEOUT_MS)
 
   const checkpoint = createCheckpoint({
     isCancelled: () => cancelledIds.has(id),

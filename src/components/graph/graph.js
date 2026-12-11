@@ -3,7 +3,7 @@ import PropTypes from 'prop-types'
 import { useTheme } from '@mui/material'
 import ForceGraph2D from './force-graph'
 import { useGraph } from './context'
-import { FORCING_MODES, formatNodeLabel } from '../../lib/forcing'
+import { formatWeight } from '../../lib/engine/index'
 import { isContinuousRedrawEnabled } from '../../lib/graph-redraw'
 
 export const Graph = ({ nodes, edges, height, width }) => {
@@ -144,8 +144,14 @@ export const Graph = ({ nodes, edges, height, width }) => {
       graph.toggleNeighborhoodColor(node.id)
       return
     }
+    // Shift-click adds or removes a loop (looped zero forcing and the loop
+    // analysis use these).
+    if (event.shiftKey) {
+      graph.forcing.toggleLoopedVertex(node.id)
+      return
+    }
     graph.toggleNodeColor(node.id)
-  }, [graph.drawMode, graph.addEdge, graph.removeNode, graph.toggleNeighborhoodColor, graph.toggleNodeColor, drawSrcNode])
+  }, [graph.drawMode, graph.addEdge, graph.removeNode, graph.toggleNeighborhoodColor, graph.toggleNodeColor, graph.forcing.toggleLoopedVertex, drawSrcNode])
 
   const handleBackgroundClick = useCallback((event) => {
     if (!graph.drawMode) return
@@ -156,19 +162,29 @@ export const Graph = ({ nodes, edges, height, width }) => {
     graph.addNode(pos)
   }, [extractBackgroundClickCoords, graph.drawMode, graph.addNode])
 
+  // Weighted rules (transmission, bounded chains) show each vertex's weight.
   const getNodeLabelText = useCallback(id => {
-    const hideWeight = graph.forcing.mode === FORCING_MODES.ZERO || graph.forcing.mode === FORCING_MODES.PSD
-    if (hideWeight) return `${id}`
-    const weight = graph.nodeWeights.get(id) || 0
-    return formatNodeLabel(id, weight)
-  }, [graph.forcing.mode, graph.nodeWeights])
+    const weight = graph.forcing.weights ? formatWeight(graph.forcing.variantId, graph.forcing.weights[id]) : ''
+    return weight ? `${ id } (w=${ weight })` : `${ id }`
+  }, [graph.forcing.variantId, graph.forcing.weights])
 
   const analysisHighlightedNodes = useMemo(
     () => new Set(graph.analysis.sets.activeSet),
     [graph.analysis.sets.activeSet],
   )
 
-  const loopedVertices = graph.analysis.loop.loopedVertices
+  const loopedVertices = graph.forcing.loopedVertices
+
+  // Edges used by the last step's forces are drawn highlighted.
+  const lastForceEdges = useMemo(() => new Set(
+    graph.forcing.lastForces.map(([u, x]) => (u < x ? `${ u }-${ x }` : `${ x }-${ u }`)),
+  ), [graph.forcing.lastForces])
+  const endpointId = end => (end && typeof end === 'object' ? end.id : end)
+  const isForceEdge = useCallback(link => {
+    const a = endpointId(link.source)
+    const b = endpointId(link.target)
+    return lastForceEdges.has(a < b ? `${ a }-${ b }` : `${ b }-${ a }`)
+  }, [lastForceEdges])
 
   const nodeCanvasObject = useCallback(({ x, y, id }, context) => {
     if (graph.drawMode && drawSrcNode === id) {
@@ -275,8 +291,8 @@ export const Graph = ({ nodes, edges, height, width }) => {
       onNodeHover={ graph.drawMode ? undefined : handleHoverNode }
       onNodeDrag={ graph.drawMode ? undefined : handleHoverNode }
       onBackgroundClick={ handleBackgroundClick }
-      linkColor={ () => theme.palette.grey[500] }
-      linkWidth={ 2 }
+      linkColor={ link => (isForceEdge(link) ? theme.palette.secondary.main : theme.palette.grey[500]) }
+      linkWidth={ link => (isForceEdge(link) ? 4 : 2) }
       nodeLabel={ node => graph.settings.showLabels ? getNodeLabelText(node.id) : '' }
       autoPauseRedraw={ false }
       cooldownTicks={ continuousRedrawEnabled ? Infinity : 0 }

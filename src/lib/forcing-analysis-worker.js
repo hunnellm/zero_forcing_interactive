@@ -1,7 +1,7 @@
-import { computeNumberResult, computeSetsResult, computeVariantResult } from './forcing-analysis'
+import { computeMaximumNullityResult, computeVariantResult } from './forcing-analysis'
 
 // Protocol:
-//   main -> worker: { operation: 'number' | 'sets' | 'variant', payload }
+//   main -> worker: { operation: 'variant' | 'maximum-nullity', payload }
 //   worker -> main: { status: 'success', result } | { status: 'error', error }
 // For 'variant' with payload.reportProgress, the worker also posts
 //   { status: 'progress', progress: { size, checked, total, found } }
@@ -16,10 +16,10 @@ self.addEventListener('message', event => {
         ? progress => self.postMessage({ status: 'progress', progress })
         : undefined
       result = computeVariantResult({ ...payload, onProgress })
-    } else if (operation === 'sets') {
-      result = computeSetsResult(payload)
+    } else if (operation === 'maximum-nullity') {
+      result = computeMaximumNullityResult(payload)
     } else {
-      result = computeNumberResult(payload)
+      throw new Error(`Unknown operation: ${ operation }`)
     }
 
     self.postMessage({
