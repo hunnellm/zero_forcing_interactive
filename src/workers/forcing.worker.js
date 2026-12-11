@@ -14,6 +14,10 @@
  * although in practice the UI only ever has one advanced-analysis request
  * outstanding at a time.
  */
+// compute-core.js uses async functions and generators, which Babel turns
+// into regeneratorRuntime calls; without this import the worker throws as
+// soon as it loads.
+import 'regenerator-runtime/runtime'
 
 import { createCheckpoint, runForcingCompute, ComputeCancelledError, ComputeTimeoutError } from '../lib/forcing/compute-core'
 

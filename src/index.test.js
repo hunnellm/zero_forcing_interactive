@@ -23,4 +23,16 @@ assert.ok(
   'regenerator-runtime must be an explicit dependency (not just a transitive one) since src/index.js imports it directly',
 )
 
+// Web Workers are separate bundles with their own globals, so the polyfill in
+// src/index.js doesn't reach them. forcing.worker.js runs compute-core.js,
+// which uses async functions and generators, so it needs its own import
+// before any other module (without it the worker threw on load).
+const workerSource = fs.readFileSync(path.resolve(__dirname, './workers/forcing.worker.js'), 'utf8')
+const firstWorkerImport = workerSource.split('\n').find(line => line.trim().startsWith('import '))
+assert.strictEqual(
+  firstWorkerImport.trim(),
+  "import 'regenerator-runtime/runtime'",
+  'src/workers/forcing.worker.js must import the regenerator-runtime polyfill before compute-core.js',
+)
+
 console.log('index entry point tests passed')

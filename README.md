@@ -8,13 +8,13 @@ This application aims to be an interface to allow the creation of and interactio
 
 Click nodes to color or uncolor them. Hold **CTRL / ⌘** while clicking to also toggle all
 neighbors of the clicked node. **Shift-click** a node to add or remove a loop on it (used by the
-looped variant and the forts card).
+looped variant).
 
 ## Variants
 
-The **Variant** dropdown above the canvas picks the forcing rule. The same choice drives the
-step-through controls and the **Forcing number and minimum sets** card, so what you step through
-is always the rule that was analyzed.
+The **Variant** dropdown above the canvas picks the forcing rule, and the line under it describes
+the rule. The same choice drives the step-through controls, the **Forcing number and minimum
+sets** card and the **Forts** card, so what you step through is always the rule that was analyzed.
 
 | Variant | Parameters |
 | --- | --- |
@@ -71,18 +71,36 @@ checked and how many sets have been tried, and **Cancel** stops it.
 
 ### Maximum nullity
 
-Uses the exact graph6 lookup from `hunnellm/maximum-nullity`, so it is available for connected
-graphs on at most 8 vertices.
+Uses the exact graph6 lookup from `hunnellm/maximum-nullity`, which covers graphs on at most 8
+vertices. For a larger graph the card says the value is not available.
 
-### Forts and blocking sets (advanced)
+### Forts
 
-Exposes the fort algorithms from [`hunnellm/enhanced-zf`](https://github.com/hunnellm/enhanced-zf):
+Computes the minimal forts of the selected variant, how many there are, and the fort number (the
+most forts with no vertex in common). For a monotone rule, a fort is a nonempty set F such that
+coloring every vertex outside F forces nothing into F.
 
-- **loop forts** — all loop forts and inclusion-minimal loop forts for the current loops.
-- **blocking sets** — the loop blocking number and minimum loop blocking sets.
-- **maximum looped** — the maximum looped zero forcing number over every loop configuration.
+| Variant | A nonempty set F is a fort when | Forcing sets are the sets S that |
+| --- | --- | --- |
+| Zero forcing | no vertex outside F has exactly one neighbor in F | meet every fort |
+| PSD | no vertex outside F has exactly one neighbor in any one component of G[F] | meet every fort |
+| Skew | no vertex of G has exactly one neighbor in F | meet every fort |
+| Looped | as skew, with a looped vertex counting itself as a neighbor | meet every fort |
+| k-forcing | no vertex outside F has between 1 and k neighbors in F | meet every fort |
+| Power domination | zero forcing forts | have N[S] meeting every fort |
+| Fault-tolerant (k faults) | zero forcing forts | have at least k + 1 vertices in every fort |
 
-Loops come from shift-clicking vertices on the graph. These computations are capped at 20 vertices.
+For the first five, the fort number is a lower bound on the forcing number; for fault-tolerant
+forcing, (k + 1) times the fort number is. Transmission and the bounded chain rules have no fort
+definition, and the card says so.
+
+- **Previous / Next** step through the minimal forts, smallest first, and ring the active fort on
+  the graph.
+- **Ring a largest family of disjoint forts instead** shows the forts behind the fort number.
+- With the looped variant, the card also lists the looped vertices and can compute the maximum
+  looped zero forcing number over every loop configuration.
+
+Forts are computed for graphs on at most 20 vertices.
 
 ## Draw Graph Mode
 
@@ -112,9 +130,10 @@ Install dependencies with `npm i`. Start a local development server with `npm st
 
 - `src/lib/engine/` — one forcing engine for every variant: the variant registry
   (`variants.js`), the rules (`rules.js`), step-through helpers (`stepping.js`), automorphisms
-  and orbits (`automorphisms.js`), and the minimum-set search (`minimum-sets.js`).
-- `src/lib/forcing/compute-core.js` — the fort, blocking-set and maximum looped algorithms, a JS
-  port of `python/loop_zf.py`.
+  and orbits (`automorphisms.js`), the minimum-set search (`minimum-sets.js`) and the forts of
+  each variant (`forts.js`).
+- `src/lib/forcing/compute-core.js` — the maximum looped algorithm (with the original loop fort
+  and blocking-set algorithms), a JS port of `python/loop_zf.py`.
 - `src/lib/forcing-analysis-worker.js` and `src/workers/forcing.worker.js` — Web Workers that run
   the searches with progress and cooperative cancellation.
 
@@ -170,6 +189,8 @@ npm test
 Tests cover:
 - `src/lib/engine/engine.spec.js` (Vitest) — every variant against brute-force reference
   implementations, automorphism orbits, the minimum-set search, and the step-through helpers
+- `src/lib/engine/forts.spec.js` (Vitest) — for every variant with forts, a set passes the fort
+  test exactly when the rule says it forces, on small and random graphs
 - `src/lib/graph6.test.js` — graph6 string parser
 - `src/lib/matrix-utils.test.js` — adjacency-matrix mutation helpers
 - `src/lib/tikz.test.js` — TikZ export utility
@@ -180,4 +201,5 @@ Tests cover:
   including parity with `python/loop_zf.py`
 - `src/workers/forcing.worker.test.js` — worker message protocol, cancellation and timeout
 - `src/lib/api.test.js` — the worker client: errors, cancellation, missing worker and crash recovery
-- `src/index.test.js` — guard that `src/index.js` imports the `regenerator-runtime` polyfill
+- `src/index.test.js` — guard that `src/index.js` and `src/workers/forcing.worker.js` import the
+  `regenerator-runtime` polyfill

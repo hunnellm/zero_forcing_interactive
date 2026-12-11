@@ -1,7 +1,7 @@
-import { computeMaximumNullityResult, computeVariantResult } from './forcing-analysis'
+import { computeFortsResult, computeMaximumNullityResult, computeVariantResult } from './forcing-analysis'
 
 // Protocol:
-//   main -> worker: { operation: 'variant' | 'maximum-nullity', payload }
+//   main -> worker: { operation: 'variant' | 'forts' | 'maximum-nullity', payload }
 //   worker -> main: { status: 'success', result } | { status: 'error', error }
 // For 'variant' with payload.reportProgress, the worker also posts
 //   { status: 'progress', progress: { size, checked, total, found } }
@@ -16,6 +16,8 @@ self.addEventListener('message', event => {
         ? progress => self.postMessage({ status: 'progress', progress })
         : undefined
       result = computeVariantResult({ ...payload, onProgress })
+    } else if (operation === 'forts') {
+      result = computeFortsResult(payload)
     } else if (operation === 'maximum-nullity') {
       result = computeMaximumNullityResult(payload)
     } else {
