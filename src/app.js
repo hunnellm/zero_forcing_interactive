@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useCallback, useRef } from 'react'
 import { Box, useTheme } from '@mui/material'
 import ReactResizeDetector from 'react-resize-detector';
 import { useApp } from './context'
@@ -22,6 +22,18 @@ export const App = () => {
   const { analysisPanel } = useApp()
   const lastGoodSize = useRef(null)
   const containerRef = useRef(null)
+  const colorbarRef = useRef(null)
+
+  // Pixels at the bottom of the canvas that the control bar covers.
+  const getBottomInset = useCallback(() => {
+    const container = containerRef.current
+    const bar = colorbarRef.current
+    if (!container || !bar) {
+      return 0
+    }
+    const covered = container.getBoundingClientRect().bottom - bar.getBoundingClientRect().top
+    return Math.max(0, covered)
+  }, [])
 
   return (
     <Box sx={{
@@ -84,6 +96,7 @@ export const App = () => {
                       height={ renderSize.height }
                       nodes={ graph.nodes }
                       edges={ graph.edges }
+                      getBottomInset={ getBottomInset }
                     />
                   )
                 }
@@ -91,7 +104,7 @@ export const App = () => {
             </ReactResizeDetector>
           </Box>
 
-          <Colorbar />
+          <Colorbar barRef={ colorbarRef } />
         </Box>
 
         <Drawer analysisPanel={ analysisPanel } />

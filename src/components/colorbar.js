@@ -58,7 +58,7 @@ const ParamInputs = ({ forcing }) => (
 
 ParamInputs.propTypes = { forcing: PropTypes.object.isRequired }
 
-export const Colorbar = () => {
+export const Colorbar = ({ barRef }) => {
   const theme = useTheme()
   const { compact } = useApp()
   const { colorStep, stepBack, canStepBack, graph } = useGraph()
@@ -99,7 +99,7 @@ export const Colorbar = () => {
 
   if (graph.drawMode) {
     return (
-      <Box sx={{
+      <Box ref={ barRef } sx={{
         position: 'absolute',
         boxSizing: 'border-box',
         backgroundColor: theme.palette.background.paper,
@@ -122,7 +122,7 @@ export const Colorbar = () => {
   }
 
   return (
-    <Box sx={{
+    <Box ref={ barRef } sx={{
       position: 'absolute',
       boxSizing: 'border-box',
       backgroundColor: theme.palette.background.paper,
@@ -271,3 +271,5 @@ export const Colorbar = () => {
     </Box>
   )
 }
+
+Colorbar.propTypes = { barRef: PropTypes.oneOfType([PropTypes.func, PropTypes.object]) }

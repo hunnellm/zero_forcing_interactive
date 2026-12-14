@@ -5,8 +5,9 @@ import ForceGraph2D from './force-graph'
 import { useGraph } from './context'
 import { formatWeight } from '../../lib/engine/index'
 import { isContinuousRedrawEnabled } from '../../lib/graph-redraw'
+import { fitView, nodeMargin } from '../../lib/fit-view'
 
-export const Graph = ({ nodes, edges, height, width }) => {
+export const Graph = ({ nodes, edges, height, width, getBottomInset }) => {
   const theme = useTheme()
   const { graph } = useGraph()
   const fgRef = useRef()
@@ -27,11 +28,24 @@ export const Graph = ({ nodes, edges, height, width }) => {
     setHighlightedNodes(highlightedNodes)
   }
 
+  // Fit every vertex into the part of the canvas above the control bar.
   const fitToScreen = useCallback((duration = 0, padding = 20) => {
-    if (fgRef.current) {
-      fgRef.current.zoomToFit(duration, padding)
+    if (!fgRef.current) {
+      return
     }
-  }, [])
+    const view = fitView({
+      points: nodes,
+      margin: nodeMargin(graph.settings.nodeSize, graph.settings.showLabels),
+      width,
+      height,
+      bottomInset: getBottomInset ? getBottomInset() : 0,
+      padding,
+    })
+    if (view) {
+      fgRef.current.centerAt(view.x, view.y, duration)
+      fgRef.current.zoom(view.k, duration)
+    }
+  }, [nodes, width, height, getBottomInset, graph.settings.nodeSize, graph.settings.showLabels])
 
   // Fit all nodes into view after (re)layout is computed. This effect is the
   // single, shared code path for both the initial layout pass and manual
@@ -262,11 +276,11 @@ export const Graph = ({ nodes, edges, height, width }) => {
       const target = event.target
       const tag = target?.tagName
       if (target?.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      fgRef.current?.zoomToFit(250)
+      fitToScreen(250)
     }
     window.addEventListener('keydown', handleKeyPress)
     return () => window.removeEventListener('keydown', handleKeyPress)
-  }, [fgRef.current])
+  }, [fgRef.current, fitToScreen])
 
   // Reheat simulation whenever nodes or edges change in draw mode so newly
   // added nodes animate into a visible position.
@@ -305,4 +319,5 @@ Graph.propTypes = {
   edges: PropTypes.array.isRequired,
   height: PropTypes.number.isRequired,
   width: PropTypes.number.isRequired,
+  getBottomInset: PropTypes.func,
 }
