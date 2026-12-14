@@ -27,13 +27,14 @@ import {
   applyChosenForce,
   coloredVerticesOf,
   completingOrder,
+  displayedState,
   fortDefinition,
   getVariant,
   isFullyColored,
   makeGraph,
   MAX_FORT_VERTICES,
   normalizeParams,
-  startProcess,
+  processKey,
   stepProcess,
   usesChosenForces,
   vertexWeights,
@@ -185,19 +186,23 @@ export const GraphProvider = ({ children }) => {
   // The forcing process on screen
   // -------------------------------------------------------------------------
 
-  // Engine state for the coloring on screen, or null when the coloring was
-  // just edited by hand (the process then starts from that coloring).
-  const [processState, setProcessState] = useState(null)
+  // The last engine state the step-through view produced, tagged with the
+  // variant and parameters it was made under (see displayedState), or null
+  // when the coloring was just edited by hand (the process then starts from
+  // that coloring).
+  const [storedProcess, setStoredProcess] = useState(null)
+  const setProcessState = useCallback(state => {
+    setStoredProcess(state ? { key: processKey(variantId, params), state } : null)
+  }, [variantId, params])
   const [colorHistory, setColorHistory] = useState([])
   const [lastForces, setLastForces] = useState([])
   const [playing, setPlaying] = useState(false)
   const [playMessage, setPlayMessage] = useState(null)
   const playQueueRef = useRef(null)
 
-  const currentState = useMemo(() => {
-    if (processState && processState.colored.length === engineGraph.n) return processState
-    return startProcess(engineGraph, variantId, params, [...coloredNodes].filter(v => v < engineGraph.n))
-  }, [processState, engineGraph, variantId, params, coloredNodes])
+  const currentState = useMemo(() => (
+    displayedState(engineGraph, variantId, params, storedProcess, coloredNodes)
+  ), [storedProcess, engineGraph, variantId, params, coloredNodes])
 
   const stopPlaying = useCallback(() => {
     setPlaying(false)
@@ -210,7 +215,7 @@ export const GraphProvider = ({ children }) => {
     setLastForces([])
     setPlayMessage(null)
     stopPlaying()
-  }, [stopPlaying])
+  }, [setProcessState, stopPlaying])
 
   useEffect(() => {
     setProcessState(null)
@@ -218,14 +223,14 @@ export const GraphProvider = ({ children }) => {
     setLastForces([])
     setPlayMessage(null)
     stopPlaying()
-  }, [engineGraph, variantId, paramsKey, stopPlaying])
+  }, [engineGraph, variantId, paramsKey, setProcessState, stopPlaying])
 
   const applyNextState = useCallback((nextState, forces) => {
     setColorHistory(prev => [...prev, { coloredNodes, processState: currentState, lastForces }])
     setProcessState(nextState)
     setColoredNodes(coloredVerticesOf(nextState))
     setLastForces(forces)
-  }, [coloredNodes, currentState, lastForces])
+  }, [coloredNodes, currentState, lastForces, setProcessState])
 
   // One round of the selected rule. Returns false when the round changes
   // nothing. (Power domination's first round always counts: it moves the
@@ -258,7 +263,7 @@ export const GraphProvider = ({ children }) => {
     setLastForces(prev.lastForces)
     setPlayMessage(null)
     stopPlaying()
-  }, [colorHistory, stopPlaying])
+  }, [colorHistory, setProcessState, stopPlaying])
 
   const startPlaying = useCallback(() => {
     playQueueRef.current = null

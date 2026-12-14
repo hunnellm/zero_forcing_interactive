@@ -17,6 +17,25 @@ export const startProcess = (graph, variantId, params, coloredVertices) => (
   getRule(variantId).init(graph, [...coloredVertices], params)
 )
 
+/**
+ * The engine state to show for the coloring on screen. `stored` is the last
+ * state the step-through view produced, as { key, state }, where key is
+ * processKey(variantId, params) when it was made, or null after a hand edit.
+ * States of different rules have different fields (weights, used edges, the
+ * power domination flag), so a stored state is only reused under the same
+ * variant and parameters; otherwise the process starts again from the
+ * colored vertices. This also covers the render right after the variant
+ * changes, before the stored state is cleared.
+ */
+export const processKey = (variantId, params) => `${ variantId }|${ JSON.stringify(params) }`
+
+export const displayedState = (graph, variantId, params, stored, coloredVertices) => {
+  if (stored && stored.key === processKey(variantId, params) && stored.state.colored.length === graph.n) {
+    return stored.state
+  }
+  return startProcess(graph, variantId, params, [...coloredVertices].filter(v => v < graph.n))
+}
+
 export const stepProcess = (graph, variantId, params, state) => (
   getRule(variantId).applyRound(graph, state, params)
 )
