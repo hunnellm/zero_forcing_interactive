@@ -81,11 +81,11 @@ assert.strictEqual(
   'Typed-array rows must give the same maximum nullity',
 )
 const bigPath = Array.from({ length: 9 }, (_, i) => Array.from({ length: 9 }, (_, j) => (Math.abs(i - j) === 1 ? 1 : 0)))
-assert.throws(
-  () => analysis.computeMaximumNullityResult({ adjacencyData: bigPath, graph6String: encodeGraph6(bigPath) }),
-  /at most 8 vertices/,
-  'Graphs outside the lookup table should give a clear error',
-)
+const bigPathNullity = analysis.computeMaximumNullityResult({ adjacencyData: bigPath, graph6String: encodeGraph6(bigPath) })
+assert.strictEqual(bigPathNullity.value, null, 'Graphs outside the lookup table give no value')
+assert.match(bigPathNullity.unavailableReason, /at most 8 vertices; this graph has 9/, 'and say why, without an error')
+const twoEdges = [[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]]
+assert.strictEqual(analysis.computeMaximumNullityResult({ adjacencyData: twoEdges, graph6String: encodeGraph6(twoEdges) }).value, 2, 'The table covers disconnected graphs too')
 
 // --- variant results ---
 const standard = analysis.computeVariantResult({ adjacencyData: pathGraph5, variant: 'standard' })

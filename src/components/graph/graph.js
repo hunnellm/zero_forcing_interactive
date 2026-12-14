@@ -169,8 +169,8 @@ export const Graph = ({ nodes, edges, height, width }) => {
   }, [graph.forcing.variantId, graph.forcing.weights])
 
   const analysisHighlightedNodes = useMemo(
-    () => new Set(graph.analysis.sets.activeSet),
-    [graph.analysis.sets.activeSet],
+    () => new Set(graph.analysis.highlightedSet),
+    [graph.analysis.highlightedSet],
   )
 
   const loopedVertices = graph.forcing.loopedVertices

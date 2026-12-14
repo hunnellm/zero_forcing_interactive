@@ -17,8 +17,6 @@ import { encodeGraph6 } from '../../lib/graph6'
 import { computeInitialLayout } from '../../lib/layout'
 import { formatLoopAnalysisError } from '../computation-panel-shared'
 import {
-  computeLoopBlockingSets,
-  computeLoopForts,
   computeMaximumLoopedForcing,
   isCancelledError,
   registerForcingWorkerFactory,
@@ -29,9 +27,11 @@ import {
   applyChosenForce,
   coloredVerticesOf,
   completingOrder,
+  fortDefinition,
   getVariant,
   isFullyColored,
   makeGraph,
+  MAX_FORT_VERTICES,
   normalizeParams,
   startProcess,
   stepProcess,
@@ -47,13 +47,12 @@ import {
   createCacheKey,
   createOperationState,
   isResultStale,
-  normalizeAdvancedVariant,
 } from '../../lib/forcing-analysis-shared'
 import { useAnalysisWorker } from './use-analysis-worker'
 
 const initialGraph = []
 
-// Forts, blocking sets and maximum looped forcing run in this worker (see
+// Maximum looped forcing runs in this worker (see
 // src/lib/forcing/compute-core.js and src/workers/forcing.worker.js). The
 // registration happens here, once, because src/lib/api.js is also loaded by
 // the plain-Node test harness and so must never reference
@@ -61,12 +60,6 @@ const initialGraph = []
 const FORCING_WORKER_SUPPORTED = typeof Worker !== 'undefined'
 if (FORCING_WORKER_SUPPORTED) {
   registerForcingWorkerFactory(() => new Worker(new URL('../../workers/forcing.worker.js', import.meta.url)))
-}
-
-const ADVANCED_API_CALLS = {
-  [ADVANCED_VARIANTS.MAXIMUM_LOOPED]: computeMaximumLoopedForcing,
-  [ADVANCED_VARIANTS.FORT]: computeLoopForts,
-  [ADVANCED_VARIANTS.BLOCKING_SETS]: computeLoopBlockingSets,
 }
 
 // Normalised coordinate space used for layout computation; the ForceGraph
@@ -453,11 +446,61 @@ export const GraphProvider = ({ children }) => {
   }, [adjacencyRows, graph6String, nullityCacheKey, nullityWorker.run])
 
   // -------------------------------------------------------------------------
-  // Analysis: forts, blocking sets and maximum looped forcing
+  // Analysis: forts for the selected variant
   // -------------------------------------------------------------------------
 
-  const [storedLoopVariant, setLoopVariant] = useLocalStorage('loop-analysis-variant', ADVANCED_VARIANTS.FORT)
-  const loopVariant = normalizeAdvancedVariant(storedLoopVariant)
+  const fortsWorker = useAnalysisWorker('Unable to compute the forts.')
+  const fortsComputation = fortsWorker.state
+  const variantFortDefinition = useMemo(() => fortDefinition(variantId), [variantId])
+  const fortsCacheKey = useMemo(() => createCacheKey({
+    graph6String,
+    operation: COMPUTE_OPERATIONS.FORTS,
+    variant: variantId,
+    params,
+  }), [graph6String, params, variantId])
+
+  const runFortsComputation = useCallback(() => {
+    if (!variantFortDefinition || adjacencyRows.length > MAX_FORT_VERTICES) return
+    fortsWorker.run(COMPUTE_OPERATIONS.FORTS, {
+      adjacencyData: adjacencyRows,
+      variant: variantId,
+      params,
+    }, fortsCacheKey)
+  }, [adjacencyRows, fortsCacheKey, fortsWorker.run, params, variantFortDefinition, variantId])
+
+  const fortsResult = fortsComputation.result
+  const fortsResultStale = isResultStale(fortsComputation.resultKey, fortsCacheKey)
+  const forts = useMemo(() => (fortsResult?.defined ? fortsResult.forts : []), [fortsResult])
+  const [fortIndex, setFortIndex] = useState(0)
+  const [showDisjointForts, setShowDisjointForts] = useState(false)
+
+  useEffect(() => {
+    setFortIndex(0)
+  }, [fortsResult])
+
+  const activeFortIndex = clampIndex(fortIndex, forts.length)
+  const fortHighlight = useMemo(() => {
+    if (fortsResultStale || !fortsResult?.defined) return []
+    if (showDisjointForts) return fortsResult.disjointForts.flat()
+    return forts[activeFortIndex] || []
+  }, [activeFortIndex, forts, fortsResult, fortsResultStale, showDisjointForts])
+
+  const stepFort = useCallback(delta => {
+    setFortIndex(prev => clampIndex(prev + delta, forts.length))
+    setShowDisjointForts(false)
+  }, [forts.length])
+
+  // The graph rings either the minimum set or the fort, whichever card the
+  // user worked with last.
+  const [highlightSource, setHighlightSource] = useState('sets')
+  useEffect(() => setHighlightSource('sets'), [variantResult, orbitIndex, memberIndex, showWholeOrbit])
+  useEffect(() => setHighlightSource('forts'), [fortsResult, fortIndex, showDisjointForts])
+  const highlightedSet = highlightSource === 'forts' ? fortHighlight : activeSet
+
+  // -------------------------------------------------------------------------
+  // Analysis: maximum looped forcing over every loop configuration
+  // -------------------------------------------------------------------------
+
   const [loopComputation, setLoopComputation] = useState(() => createOperationState())
   const loopCacheRef = useRef(new Map())
   const loopRequestRef = useRef(null)
@@ -465,10 +508,8 @@ export const GraphProvider = ({ children }) => {
 
   const loopCacheKey = useMemo(() => createCacheKey({
     graph6String,
-    operation: loopVariant,
-    variant: loopVariant,
-    loopedVertices: loopVariant === ADVANCED_VARIANTS.MAXIMUM_LOOPED ? null : loopedVertices,
-  }), [graph6String, loopVariant, loopedVertices])
+    operation: ADVANCED_VARIANTS.MAXIMUM_LOOPED,
+  }), [graph6String])
 
   const stopLoopRequest = useCallback(() => {
     if (loopRequestRef.current) {
@@ -509,7 +550,6 @@ export const GraphProvider = ({ children }) => {
     loopRequestRef.current = controller
     const startedAt = Date.now()
     const requestKey = loopCacheKey
-    const requestVariant = loopVariant
 
     setLoopComputation(prev => ({ ...prev, status: COMPUTE_STATUS.RUNNING, error: null, elapsedMs: 0 }))
 
@@ -519,9 +559,8 @@ export const GraphProvider = ({ children }) => {
       ))
     }, 100)
 
-    ADVANCED_API_CALLS[requestVariant]({
+    computeMaximumLoopedForcing({
       adjacencyMatrix: adjacencyRows,
-      loopedVertices,
       signal: controller.signal,
     }).then(response => {
       if (loopRequestRef.current !== controller) return
@@ -530,7 +569,7 @@ export const GraphProvider = ({ children }) => {
       setLoopComputation({
         ...createOperationState(),
         status: COMPUTE_STATUS.SUCCESS,
-        result: { ...response.result, variant: requestVariant },
+        result: response.result,
         resultKey: requestKey,
         elapsedMs: Date.now() - startedAt,
       })
@@ -545,7 +584,7 @@ export const GraphProvider = ({ children }) => {
         elapsedMs: Date.now() - startedAt,
       }))
     })
-  }, [adjacencyMatrix.rows, adjacencyRows, loopCacheKey, loopVariant, loopedVertices, stopLoopRequest])
+  }, [adjacencyMatrix.rows, adjacencyRows, loopCacheKey, stopLoopRequest])
 
   useEffect(() => stopLoopRequest, [stopLoopRequest])
 
@@ -705,9 +744,26 @@ export const GraphProvider = ({ children }) => {
             compute: runNullityComputation,
             cancel: nullityWorker.cancel,
           },
-          loop: {
-            variant: loopVariant,
-            setVariant: setLoopVariant,
+          forts: {
+            definition: variantFortDefinition,
+            maxVertices: MAX_FORT_VERTICES,
+            status: fortsComputation.status,
+            elapsedMs: fortsComputation.elapsedMs,
+            result: fortsResult,
+            error: fortsComputation.error,
+            stale: fortsResultStale,
+            compute: runFortsComputation,
+            cancel: fortsWorker.cancel,
+            fortIndex: activeFortIndex,
+            previousFort: () => stepFort(-1),
+            nextFort: () => stepFort(1),
+            activeFort: fortsResultStale ? [] : (forts[activeFortIndex] || []),
+            showDisjointForts,
+            setShowDisjointForts,
+            loopedVertices,
+            toggleLoopedVertex: loopConfiguration.toggleLoopedVertex,
+          },
+          maximumLooped: {
             status: loopComputation.status,
             elapsedMs: loopComputation.elapsedMs,
             result: loopComputation.result,
@@ -716,10 +772,8 @@ export const GraphProvider = ({ children }) => {
             compute: runLoopComputation,
             cancel: cancelLoopComputation,
             workerSupported: FORCING_WORKER_SUPPORTED,
-            loopedVertices,
-            toggleLoopedVertex: loopConfiguration.toggleLoopedVertex,
-            clearLoopedVertices: loopConfiguration.clearLoopedVertices,
           },
+          highlightedSet,
         },
       },
       colorStep,

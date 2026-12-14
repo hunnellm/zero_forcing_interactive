@@ -14,8 +14,6 @@ import {
   LinearProgress,
   Stack,
   Switch,
-  ToggleButton,
-  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
 import {
@@ -32,26 +30,11 @@ import {
   formatVariantSummary,
 } from './computation-panel-shared'
 import {
-  ADVANCED_VARIANTS,
   COMPUTE_STATUS,
   LARGE_SEARCH_VERTICES,
   MAX_LOOP_VERTICES,
   largestSubsetCount,
 } from '../lib/forcing-analysis-shared'
-
-const LOOP_VARIANT_LABELS = {
-  [ADVANCED_VARIANTS.MAXIMUM_LOOPED]: 'maximum looped forcing',
-  [ADVANCED_VARIANTS.FORT]: 'loop forts',
-  [ADVANCED_VARIANTS.BLOCKING_SETS]: 'loop blocking sets',
-}
-
-// Loop vertex selection only applies to variants that operate on a fixed
-// loop configuration; "maximum looped forcing" searches over every possible
-// configuration instead.
-const REQUIRES_LOOP_SELECTION = new Set([
-  ADVANCED_VARIANTS.FORT,
-  ADVANCED_VARIANTS.BLOCKING_SETS,
-])
 
 const formatVertexSet = vertices => (vertices.length > 0 ? vertices.join(', ') : '∅')
 
@@ -254,18 +237,184 @@ MinimumSetsDetails.propTypes = {
   loadColoring: PropTypes.func.isRequired,
 }
 
+export const FortsDetails = ({ forts, forcing, vertexCount, maximumLooped }) => {
+  const result = forts.result?.defined ? forts.result : null
+  const tooLarge = vertexCount > forts.maxVertices
+  const isLooped = forcing.variantId === 'looped'
+
+  if (!forts.definition) {
+    return (
+      <Alert severity="info">
+        Forts aren&apos;t defined for { forcing.variant.label.toLowerCase() }. Choose another variant below the graph to see its forts.
+      </Alert>
+    )
+  }
+
+  return (
+    <Stack spacing={ 1.25 }>
+      <Typography variant="body2" color="text.secondary">
+        A fort is a nonempty set F of vertices with this property: { forts.definition.definition } { forts.definition.testText }
+      </Typography>
+
+      {
+        tooLarge && (
+          <Alert severity="warning">
+            Forts are computed for graphs on at most { forts.maxVertices } vertices; this graph has { vertexCount }.
+          </Alert>
+        )
+      }
+
+      {
+        isLooped && vertexCount > 0 && (
+          <Stack spacing={ 0.5 }>
+            <Typography variant="body2" color="text.secondary">
+              Looped vertices (shift-click a vertex on the graph, or tick it here):
+            </Typography>
+            <Stack direction="row" flexWrap="wrap">
+              {
+                [...Array(vertexCount).keys()].map(i => (
+                  <FormControlLabel
+                    key={ i }
+                    control={
+                      <Checkbox
+                        size="small"
+                        checked={ forts.loopedVertices.has(i) }
+                        onChange={ () => forts.toggleLoopedVertex(i) }
+                      />
+                    }
+                    label={ `${ i }` }
+                  />
+                ))
+              }
+            </Stack>
+          </Stack>
+        )
+      }
+
+      { forts.status === COMPUTE_STATUS.RUNNING && <LinearProgress /> }
+      { forts.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ forts.error }</Alert> }
+      { forts.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
+
+      {
+        result && result.count === 0 && (
+          <Typography variant="body1">This graph has no forts, so the empty set is already a forcing set.</Typography>
+        )
+      }
+
+      {
+        result && result.count > 0 && (
+          <Stack spacing={ 0.75 }>
+            <Typography variant="body1">
+              Fort number: <strong>{ result.fortNumberExact ? '' : 'at least ' }{ result.fortNumber }</strong>
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              The fort number is the most forts with no vertex in common.
+              { result.lowerBound !== null && ` It shows that every forcing set for this variant has at least ${ result.lowerBound } vertices.` }
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              { result.complete ? '' : 'At least ' }{ formatCount(result.count) } minimal fort{ result.count === 1 ? '' : 's' }
+              { result.complete ? '' : ' (the search stopped at this many)' }.
+            </Typography>
+            {
+              forts.stale && (
+                <Typography variant="body2" color="warning.main">
+                  These forts were computed for a different graph or variant. Recompute to refresh them.
+                </Typography>
+              )
+            }
+            <Stack direction="row" spacing={ 1 } alignItems="center" flexWrap="wrap">
+              <Button size="small" startIcon={ <PreviousIcon /> } onClick={ forts.previousFort } disabled={ forts.fortIndex <= 0 }>
+                Previous
+              </Button>
+              <Typography variant="body2">
+                Fort { forts.fortIndex + 1 } of { formatCount(result.forts.length) }
+              </Typography>
+              <Button size="small" endIcon={ <NextIcon /> } onClick={ forts.nextFort } disabled={ forts.fortIndex >= result.forts.length - 1 }>
+                Next
+              </Button>
+            </Stack>
+            <Typography variant="body2">
+              Fort: <strong>{ `{${ formatVertexSet(forts.activeFort) }}` }</strong>
+            </Typography>
+            <FormControlLabel
+              control={ <Switch size="small" checked={ forts.showDisjointForts } onChange={ event => forts.setShowDisjointForts(event.target.checked) } /> }
+              label="Ring a largest family of disjoint forts instead"
+            />
+            {
+              forts.showDisjointForts && (
+                <Typography variant="body2" color="text.secondary">
+                  { result.disjointForts.map(fort => `{${ formatVertexSet(fort) }}`).join(', ') }
+                </Typography>
+              )
+            }
+          </Stack>
+        )
+      }
+
+      {
+        isLooped && (
+          <Stack spacing={ 0.75 } sx={{ pt: 1, borderTop: 1, borderColor: 'divider' }}>
+            <Typography variant="body2" color="text.secondary">
+              The maximum looped zero forcing number is the largest looped forcing number over every choice of looped vertices.
+            </Typography>
+            {
+              maximumLooped.workerSupported === false && (
+                <Alert severity="warning">
+                  This browser can&apos;t run this computation in the background (Web Workers are unavailable).
+                </Alert>
+              )
+            }
+            <Stack direction="row" spacing={ 1 } alignItems="center">
+              {
+                maximumLooped.status === COMPUTE_STATUS.RUNNING ? (
+                  <Button size="small" color="warning" onClick={ maximumLooped.cancel }>Cancel</Button>
+                ) : (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={ maximumLooped.compute }
+                    disabled={ vertexCount === 0 || vertexCount > MAX_LOOP_VERTICES || maximumLooped.workerSupported === false }
+                  >
+                    Compute maximum looped
+                  </Button>
+                )
+              }
+              { maximumLooped.status === COMPUTE_STATUS.RUNNING && <CircularProgress size={ 14 } /> }
+            </Stack>
+            { maximumLooped.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ maximumLooped.error }</Alert> }
+            {
+              maximumLooped.result && !maximumLooped.stale && (
+                <Typography variant="body2">
+                  Maximum looped zero forcing number: <strong>{ maximumLooped.result.number }</strong>, reached by { maximumLooped.result.configurations.length } loop
+                  configuration{ maximumLooped.result.configurations.length === 1 ? '' : 's' }, including {
+                    maximumLooped.result.configurations.slice(0, 5).map(cfg => `{${ formatVertexSet(cfg.loopedVertices) }}`).join(', ')
+                  }.
+                </Typography>
+              )
+            }
+          </Stack>
+        )
+      }
+    </Stack>
+  )
+}
+
+FortsDetails.propTypes = {
+  forts: PropTypes.object.isRequired,
+  forcing: PropTypes.object.isRequired,
+  vertexCount: PropTypes.number.isRequired,
+  maximumLooped: PropTypes.object.isRequired,
+}
+
 export const ComputationPanel = ({ analysisPanel }) => {
   const { graph } = useGraph()
   const setsAnalysis = graph.analysis.sets
   const nullityAnalysis = graph.analysis.nullity
-  const loopAnalysis = graph.analysis.loop
+  const fortsAnalysis = graph.analysis.forts
   const setsHeaderMeta = createAnalysisHeaderMeta(setsAnalysis)
   const nullityHeaderMeta = createAnalysisHeaderMeta(nullityAnalysis)
-  const loopHeaderMeta = createAnalysisHeaderMeta(loopAnalysis)
+  const fortsHeaderMeta = createAnalysisHeaderMeta(fortsAnalysis)
   const vertexCount = graph.adjacencyMatrix.rows
-  const loopSelectionRequired = REQUIRES_LOOP_SELECTION.has(loopAnalysis.variant)
-  const loopVertexLimitExceeded = vertexCount > MAX_LOOP_VERTICES
-  const loopComputeUnavailable = loopAnalysis.workerSupported === false
   const [confirmingLargeSearch, setConfirmingLargeSearch] = useState(false)
 
   const computeSets = () => {
@@ -363,8 +512,15 @@ export const ComputationPanel = ({ analysisPanel }) => {
               nullityAnalysis.result && (
                 <Stack spacing={ 0.5 }>
                   <Typography variant="body1">
-                    { nullityAnalysis.result.label }: <strong>{ nullityAnalysis.result.value }</strong>
+                    { nullityAnalysis.result.label }: <strong>{ nullityAnalysis.result.value ?? 'not available' }</strong>
                   </Typography>
+                  {
+                    nullityAnalysis.result.unavailableReason && (
+                      <Typography variant="body2" color="text.secondary">
+                        { nullityAnalysis.result.unavailableReason }
+                      </Typography>
+                    )
+                  }
                   {
                     nullityAnalysis.stale && (
                       <Typography variant="body2" color="warning.main">
@@ -394,134 +550,27 @@ export const ComputationPanel = ({ analysisPanel }) => {
       >
         <AccordionSummary expandIcon={ <ExpandMoreIcon /> }>
           <AnalysisAccordionHeader
-            title="Forts and blocking sets (advanced)"
-            variantLabel={ LOOP_VARIANT_LABELS[loopAnalysis.variant] }
-            headerMeta={ loopHeaderMeta }
+            title="Forts"
+            variantLabel={ formatVariantSummary(graph.forcing.variant, graph.forcing.params) }
+            headerMeta={ fortsHeaderMeta }
             computeLabel="Compute"
-            onCompute={ loopAnalysis.compute }
-            onCancel={ loopAnalysis.cancel }
-            computeDisabled={ loopVertexLimitExceeded || loopComputeUnavailable }
+            onCompute={ fortsAnalysis.compute }
+            onCancel={ fortsAnalysis.cancel }
+            computeDisabled={ !fortsAnalysis.definition || vertexCount === 0 || vertexCount > fortsAnalysis.maxVertices }
           />
         </AccordionSummary>
         <AccordionDetails sx={{ pt: 0 }}>
           <Box
             ref={ node => analysisPanel.restoreScrollPosition(ANALYSIS_CARD_KEYS.LOOP, node) }
             onScroll={ analysisPanel.rememberScrollPosition(ANALYSIS_CARD_KEYS.LOOP) }
-            sx={{ maxHeight: 360, overflowY: 'auto', pr: 0.5 }}
+            sx={{ maxHeight: 420, overflowY: 'auto', pr: 0.5 }}
           >
-            <Stack spacing={ 1.25 }>
-              {
-                loopComputeUnavailable && (
-                  <Alert severity="warning">
-                    This browser can&apos;t run these computations in the background (Web Workers are unavailable).
-                  </Alert>
-                )
-              }
-
-              {
-                loopVertexLimitExceeded && (
-                  <Alert severity="warning">
-                    This graph has { vertexCount } vertices, which exceeds the { MAX_LOOP_VERTICES }-vertex limit
-                    supported by these computations. Remove vertices to enable this analysis.
-                  </Alert>
-                )
-              }
-
-              <ToggleButtonGroup
-                color="primary"
-                size="small"
-                exclusive
-                value={ loopAnalysis.variant }
-                onChange={ (event, nextVariant) => {
-                  if (nextVariant) {
-                    loopAnalysis.setVariant(nextVariant)
-                  }
-                } }
-              >
-                <ToggleButton value={ ADVANCED_VARIANTS.FORT }>loop forts</ToggleButton>
-                <ToggleButton value={ ADVANCED_VARIANTS.BLOCKING_SETS }>blocking sets</ToggleButton>
-                <ToggleButton value={ ADVANCED_VARIANTS.MAXIMUM_LOOPED }>maximum looped</ToggleButton>
-              </ToggleButtonGroup>
-
-              {
-                loopSelectionRequired && vertexCount > 0 && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body2" color="text.secondary">
-                      Looped vertices (shift-click a vertex on the graph, or tick it here):
-                    </Typography>
-                    <Stack direction="row" flexWrap="wrap">
-                      {
-                        [...Array(vertexCount).keys()].map(i => (
-                          <FormControlLabel
-                            key={ i }
-                            control={
-                              <Checkbox
-                                size="small"
-                                checked={ loopAnalysis.loopedVertices.has(i) }
-                                onChange={ () => loopAnalysis.toggleLoopedVertex(i) }
-                              />
-                            }
-                            label={ `${ i }` }
-                          />
-                        ))
-                      }
-                    </Stack>
-                  </Stack>
-                )
-              }
-
-              { loopAnalysis.status === COMPUTE_STATUS.ERROR && <Alert severity="error">{ loopAnalysis.error }</Alert> }
-              { loopAnalysis.status === COMPUTE_STATUS.CANCELLED && <Alert severity="info">Computation cancelled.</Alert> }
-
-              {
-                loopAnalysis.result?.variant === ADVANCED_VARIANTS.MAXIMUM_LOOPED && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body1">
-                      Maximum looped zero forcing number: <strong>{ loopAnalysis.result.number }</strong>
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      Achieved by { loopAnalysis.result.configurations.length } loop configuration{ loopAnalysis.result.configurations.length === 1 ? '' : 's' }, including {
-                        loopAnalysis.result.configurations.slice(0, 5).map(cfg => `{${ formatVertexSet(cfg.loopedVertices) }}`).join(', ')
-                      }.
-                    </Typography>
-                  </Stack>
-                )
-              }
-
-              {
-                loopAnalysis.result?.variant === ADVANCED_VARIANTS.FORT && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body1">
-                      { loopAnalysis.result.minimalForts.length } minimal loop fort{ loopAnalysis.result.minimalForts.length === 1 ? '' : 's' } of { loopAnalysis.result.forts.length } total.
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      { loopAnalysis.result.minimalForts.map(fort => `{${ formatVertexSet(fort) }}`).join(', ') || 'None found.' }
-                    </Typography>
-                  </Stack>
-                )
-              }
-
-              {
-                loopAnalysis.result?.variant === ADVANCED_VARIANTS.BLOCKING_SETS && (
-                  <Stack spacing={ 0.5 }>
-                    <Typography variant="body1">
-                      Loop blocking number: <strong>{ loopAnalysis.result.number }</strong>
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      { loopAnalysis.result.sets.map(set => `{${ formatVertexSet(set) }}`).join(', ') || 'None found.' }
-                    </Typography>
-                  </Stack>
-                )
-              }
-
-              {
-                loopAnalysis.stale && (
-                  <Typography variant="body2" color="warning.main">
-                    The displayed result was computed for a different graph, variant, or loop configuration. Recompute to refresh it.
-                  </Typography>
-                )
-              }
-            </Stack>
+            <FortsDetails
+              forts={ fortsAnalysis }
+              forcing={ graph.forcing }
+              vertexCount={ vertexCount }
+              maximumLooped={ graph.analysis.maximumLooped }
+            />
           </Box>
         </AccordionDetails>
       </Accordion>
