@@ -10,6 +10,9 @@ export const ANALYSIS_DRAWER_MIN_WIDTH = 320
 export const ANALYSIS_DRAWER_DEFAULT_WIDTH = 380
 export const ANALYSIS_DRAWER_MAX_WIDTH_RATIO = 0.45
 export const ANALYSIS_DRAWER_OVERLAY_BREAKPOINT = 900
+// Widths below this count as a phone (the same width as the app's compact
+// layout in context.js).
+export const PHONE_BREAKPOINT = 600
 
 export const ANALYSIS_CARD_KEYS = {
   VALUE: 'value',
@@ -61,6 +64,14 @@ export const clampAnalysisDrawerWidth = (value, viewportWidth = 0) => {
 
 export const isAnalysisDrawerOverlay = viewportWidth => viewportWidth < ANALYSIS_DRAWER_OVERLAY_BREAKPOINT
 
+export const isPhoneViewport = viewportWidth => viewportWidth > 0 && viewportWidth < PHONE_BREAKPOINT
+
+// On a phone the panel would cover the graph, so it starts closed whatever was
+// stored; elsewhere the stored choice wins.
+export const getInitialDrawerOpen = (viewportWidth, storedOpen) => (
+  isPhoneViewport(viewportWidth) ? false : storedOpen
+)
+
 export const getNextExpandedAnalysisCard = (expandedCard, cardKey) => (
   expandedCard === cardKey ? null : cardKey
 )
@@ -69,8 +80,9 @@ export const useAnalysisPanelState = () => {
   const [viewportWidth, setViewportWidth] = useState(() => (
     typeof window === 'undefined' ? 0 : window.innerWidth
   ))
-  const [drawerOpen, setDrawerOpen] = useState(() => (
-    readAnalysisPanelPreference(null, ANALYSIS_PANEL_STORAGE_KEYS.open, true)
+  const [drawerOpen, setDrawerOpen] = useState(() => getInitialDrawerOpen(
+    typeof window === 'undefined' ? 0 : window.innerWidth,
+    readAnalysisPanelPreference(null, ANALYSIS_PANEL_STORAGE_KEYS.open, true),
   ))
   const [storedDrawerWidth, setStoredDrawerWidth] = useState(() => (
     readAnalysisPanelPreference(null, ANALYSIS_PANEL_STORAGE_KEYS.width, ANALYSIS_DRAWER_DEFAULT_WIDTH)
