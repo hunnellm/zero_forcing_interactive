@@ -72,6 +72,28 @@ export const getInitialDrawerOpen = (viewportWidth, storedOpen) => (
   isPhoneViewport(viewportWidth) ? false : storedOpen
 )
 
+// The phone bottom sheet sits at half height or nearly full height.
+export const SHEET_SIZES = {
+  HALF: 'half',
+  FULL: 'full',
+}
+export const SHEET_DRAG_THRESHOLD = 48
+
+// Where the bottom sheet goes after the user drags its handle by dy pixels
+// (negative is up): up opens it to full height, down goes from full to half
+// and from half to closed, and a short drag leaves it where it was.
+export const getSheetStateAfterDrag = (size, dy, threshold = SHEET_DRAG_THRESHOLD) => {
+  if (dy <= -threshold) {
+    return { open: true, size: SHEET_SIZES.FULL }
+  }
+  if (dy >= threshold) {
+    return size === SHEET_SIZES.FULL
+      ? { open: true, size: SHEET_SIZES.HALF }
+      : { open: false, size: SHEET_SIZES.HALF }
+  }
+  return { open: true, size }
+}
+
 export const getNextExpandedAnalysisCard = (expandedCard, cardKey) => (
   expandedCard === cardKey ? null : cardKey
 )
@@ -90,6 +112,7 @@ export const useAnalysisPanelState = () => {
   const [expandedCard, setExpandedCard] = useState(() => (
     readAnalysisPanelPreference(null, ANALYSIS_PANEL_STORAGE_KEYS.expandedCard, null)
   ))
+  const [sheetSize, setSheetSize] = useState(SHEET_SIZES.HALF)
   const scrollPositionsRef = useRef({})
 
   useEffect(() => {
@@ -121,10 +144,29 @@ export const useAnalysisPanelState = () => {
     [storedDrawerWidth, viewportWidth],
   )
   const overlay = useMemo(() => isAnalysisDrawerOverlay(viewportWidth), [viewportWidth])
+  const phone = useMemo(() => isPhoneViewport(viewportWidth), [viewportWidth])
 
-  const openDrawer = useCallback(() => setDrawerOpen(true), [])
+  // Opening the panel always starts the phone sheet at half height, so the
+  // graph stays in view above it.
+  const openDrawer = useCallback(() => {
+    setSheetSize(SHEET_SIZES.HALF)
+    setDrawerOpen(true)
+  }, [])
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
-  const toggleDrawer = useCallback(() => setDrawerOpen(open => !open), [])
+  const toggleDrawer = useCallback(() => {
+    if (!drawerOpen) {
+      setSheetSize(SHEET_SIZES.HALF)
+    }
+    setDrawerOpen(!drawerOpen)
+  }, [drawerOpen])
+  const dragSheet = useCallback(dy => {
+    const next = getSheetStateAfterDrag(sheetSize, dy)
+    setSheetSize(next.size)
+    setDrawerOpen(next.open)
+  }, [sheetSize])
+  const toggleSheetSize = useCallback(() => {
+    setSheetSize(size => (size === SHEET_SIZES.FULL ? SHEET_SIZES.HALF : SHEET_SIZES.FULL))
+  }, [])
   const setDrawerWidth = useCallback(width => {
     setStoredDrawerWidth(clampAnalysisDrawerWidth(width, viewportWidth))
   }, [viewportWidth])
@@ -144,11 +186,15 @@ export const useAnalysisPanelState = () => {
     drawerOpen,
     drawerWidth,
     overlay,
+    phone,
+    sheetSize,
     viewportWidth,
     expandedCard,
     openDrawer,
     closeDrawer,
     toggleDrawer,
+    dragSheet,
+    toggleSheetSize,
     setDrawerWidth,
     toggleExpandedCard,
     rememberScrollPosition,

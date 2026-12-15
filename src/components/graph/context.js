@@ -621,6 +621,9 @@ export const GraphProvider = ({ children }) => {
 
   const clearNeedsFit = useCallback(() => setNeedsFit(false), [])
 
+  // Refit the camera, e.g. after the phone bottom sheet changes height.
+  const requestFit = useCallback(() => setNeedsFit(true), [])
+
   const resetGraph = useCallback(() => {
     setMatrix(initialGraph)
     setLoopedVertices(new Set())
@@ -686,6 +689,7 @@ export const GraphProvider = ({ children }) => {
         triggerManualRedraw,
         needsFit,
         clearNeedsFit,
+        requestFit,
         resetGraph,
         loadColoring,
         forcing: {

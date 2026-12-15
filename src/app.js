@@ -23,17 +23,31 @@ export const App = () => {
   const lastGoodSize = useRef(null)
   const containerRef = useRef(null)
   const colorbarRef = useRef(null)
+  const panelRef = useRef(null)
 
-  // Pixels at the bottom of the canvas that the control bar covers.
+  // Pixels at the bottom of the canvas that the control bar covers, or on a
+  // phone the open half-height analysis sheet, whichever is taller.
   const getBottomInset = useCallback(() => {
     const container = containerRef.current
-    const bar = colorbarRef.current
-    if (!container || !bar) {
+    if (!container) {
       return 0
     }
-    const covered = container.getBoundingClientRect().bottom - bar.getBoundingClientRect().top
-    return Math.max(0, covered)
-  }, [])
+    const bottom = container.getBoundingClientRect().bottom
+    const coveredBy = element => (element ? Math.max(0, bottom - element.getBoundingClientRect().top) : 0)
+    const sheetCover = analysisPanel.phone && analysisPanel.drawerOpen && analysisPanel.sheetSize !== 'full'
+      ? coveredBy(panelRef.current)
+      : 0
+    return Math.max(coveredBy(colorbarRef.current), sheetCover)
+  }, [analysisPanel.phone, analysisPanel.drawerOpen, analysisPanel.sheetSize])
+
+  // Once the phone sheet has finished opening, closing or resizing, fit the
+  // graph into the space above it. At full height there is no room, so the
+  // camera is left alone.
+  const handleSheetSettled = useCallback(() => {
+    if (analysisPanel.sheetSize !== 'full') {
+      graph.requestFit()
+    }
+  }, [analysisPanel.sheetSize, graph.requestFit])
 
   return (
     <Box sx={{
@@ -107,7 +121,11 @@ export const App = () => {
           <Colorbar barRef={ colorbarRef } />
         </Box>
 
-        <Drawer analysisPanel={ analysisPanel } />
+        <Drawer
+          analysisPanel={ analysisPanel }
+          panelRef={ panelRef }
+          onSheetSettled={ handleSheetSettled }
+        />
       </Box>
 
     </Box>
