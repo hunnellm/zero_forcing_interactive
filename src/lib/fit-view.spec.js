@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MIN_VISIBLE_HEIGHT, fitView, nodeMargin } from './fit-view'
+import { DEFAULT_FIT_PADDING, MIN_VISIBLE_HEIGHT, fitPadding, fitView, nodeMargin } from './fit-view'
 
 const zero = { side: 0, top: 0, bottom: 0 }
 
@@ -45,5 +45,15 @@ describe('fitView', () => {
     const view = fitView({ points: [{ x: 3, y: 4 }], margin: nodeMargin(4, false), width: 800, height: 600, bottomInset: 100 })
     expect(Number.isFinite(view.k)).toBe(true)
     expect(view.x).toBe(3)
+  })
+
+  it('keeps the drawing a little zoomed out on a phone', () => {
+    expect(fitPadding(1280, 800, false)).toBe(DEFAULT_FIT_PADDING)
+    expect(fitPadding(390, 700, true)).toBe(47)
+    expect(fitPadding(200, 150, true)).toBe(32)
+    const points = [{ x: -10, y: -10 }, { x: 10, y: 10 }]
+    const plain = fitView({ points, margin: zero, width: 390, height: 700, padding: DEFAULT_FIT_PADDING })
+    const phone = fitView({ points, margin: zero, width: 390, height: 700, padding: fitPadding(390, 700, true) })
+    expect(phone.k).toBeLessThan(plain.k)
   })
 })

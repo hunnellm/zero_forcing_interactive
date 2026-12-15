@@ -5,11 +5,13 @@ import ForceGraph2D from './force-graph'
 import { useGraph } from './context'
 import { formatWeight } from '../../lib/engine/index'
 import { isContinuousRedrawEnabled } from '../../lib/graph-redraw'
-import { fitView, nodeMargin } from '../../lib/fit-view'
+import { fitPadding, fitView, nodeMargin } from '../../lib/fit-view'
+import { useApp } from '../../context'
 
 export const Graph = ({ nodes, edges, height, width, getBottomInset }) => {
   const theme = useTheme()
   const { graph } = useGraph()
+  const { compact } = useApp()
   const fgRef = useRef()
   const [highlightedNodes, setHighlightedNodes] = useState(new Set())
   // In draw mode: the first selected node for edge creation (or null)
@@ -29,23 +31,25 @@ export const Graph = ({ nodes, edges, height, width, getBottomInset }) => {
   }
 
   // Fit every vertex into the part of the canvas above the control bar.
-  const fitToScreen = useCallback((duration = 0, padding = 20) => {
+  // On a phone the padding is larger, so the drawing sits a little zoomed out.
+  const fitToScreen = useCallback((duration = 0) => {
     if (!fgRef.current) {
       return
     }
+    const bottomInset = getBottomInset ? getBottomInset() : 0
     const view = fitView({
       points: nodes,
       margin: nodeMargin(graph.settings.nodeSize, graph.settings.showLabels),
       width,
       height,
-      bottomInset: getBottomInset ? getBottomInset() : 0,
-      padding,
+      bottomInset,
+      padding: fitPadding(width, height - bottomInset, compact),
     })
     if (view) {
       fgRef.current.centerAt(view.x, view.y, duration)
       fgRef.current.zoom(view.k, duration)
     }
-  }, [nodes, width, height, getBottomInset, graph.settings.nodeSize, graph.settings.showLabels])
+  }, [nodes, width, height, getBottomInset, compact, graph.settings.nodeSize, graph.settings.showLabels])
 
   // Fit all nodes into view after (re)layout is computed. This effect is the
   // single, shared code path for both the initial layout pass and manual
@@ -54,11 +58,25 @@ export const Graph = ({ nodes, edges, height, width, getBottomInset }) => {
     if (graph.needsFit && fgRef.current) {
       // Defer one frame so ForceGraph has processed the new node positions
       requestAnimationFrame(() => {
-        fitToScreen(0, 20)
+        fitToScreen(0)
         graph.clearNeedsFit()
       })
     }
   }, [graph.needsFit, graph.clearNeedsFit, fitToScreen])
+
+  // On a phone, refit when the canvas changes size (turning the phone, or the
+  // browser bar settling after the first fit), so the drawing never ends up
+  // under the control bar. Desktop keeps its camera on resize.
+  const lastSizeRef = useRef(null)
+  useEffect(() => {
+    const previous = lastSizeRef.current
+    lastSizeRef.current = { width, height }
+    if (!compact || !previous || (previous.width === width && previous.height === height)) {
+      return undefined
+    }
+    const frame = requestAnimationFrame(() => fitToScreen(0))
+    return () => cancelAnimationFrame(frame)
+  }, [compact, width, height, fitToScreen])
 
   // Whether the physics simulation is allowed to run continuously. This is
   // the single source of truth for "Auto Redraw" -- nothing else in this

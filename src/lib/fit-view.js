@@ -52,3 +52,13 @@ export const nodeMargin = (nodeSize, showLabels) => ({
   top: nodeSize + 3,
   bottom: showLabels ? nodeSize + 17 : nodeSize + 3,
 })
+
+// Free pixels kept around the drawing. On a phone the drawing is kept a little
+// zoomed out (12% of the smaller side, at least 32px), so it doesn't run to
+// the edges or up against the control bar; elsewhere 20px.
+export const DEFAULT_FIT_PADDING = 20
+export const fitPadding = (width, height, phone) => (
+  phone && width > 0 && height > 0
+    ? Math.max(32, Math.round(0.12 * Math.min(width, height)))
+    : DEFAULT_FIT_PADDING
+)
