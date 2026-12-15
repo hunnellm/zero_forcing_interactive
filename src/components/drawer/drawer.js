@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import PropTypes from 'prop-types'
 import {
   Box,
@@ -10,7 +10,11 @@ import {
   Typography,
   useTheme,
 } from '@mui/material'
-import { Close as CloseDrawerIcon } from '@mui/icons-material'
+import {
+  Close as CloseDrawerIcon,
+  ExpandLess as ExpandSheetIcon,
+  ExpandMore as ShrinkSheetIcon,
+} from '@mui/icons-material'
 import { ComputationPanel } from '../computation-panel'
 import { MatrixEditor } from './matrix-editor'
 import { SettingsForm } from './settings-form'
@@ -68,10 +72,16 @@ TabPanel.propTypes = {
   value: PropTypes.number.isRequired,
 }
 
-export const Drawer = ({ analysisPanel }) => {
+// Pixels the sheet may follow the finger past its resting place while dragged.
+const SHEET_DRAG_LIMIT = 400
+
+export const Drawer = ({ analysisPanel, panelRef, onSheetSettled }) => {
   const theme = useTheme()
   const [currentTab, setCurrentTab] = useState(0)
   const [resizing, setResizing] = useState(false)
+  const [dragDy, setDragDy] = useState(null)
+  const dragStartRef = useRef(null)
+  const sheet = analysisPanel.phone
 
   useEffect(() => {
     if (!analysisPanel.drawerOpen) {
@@ -111,6 +121,80 @@ export const Drawer = ({ analysisPanel }) => {
     setCurrentTab(newTab)
   }
 
+  // A drag that starts on a button in the header is left to the button.
+  const handleHandleDown = event => {
+    if (event.target.closest && event.target.closest('button')) {
+      return
+    }
+    dragStartRef.current = { y: event.clientY, moved: false }
+    if (event.currentTarget.setPointerCapture) {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
+  }
+  const handleHandleMove = event => {
+    if (!dragStartRef.current) {
+      return
+    }
+    const dy = event.clientY - dragStartRef.current.y
+    if (Math.abs(dy) > 4) {
+      dragStartRef.current.moved = true
+    }
+    if (dragStartRef.current.moved) {
+      setDragDy(Math.max(-SHEET_DRAG_LIMIT, Math.min(SHEET_DRAG_LIMIT, dy)))
+    }
+  }
+  const handleHandleUp = event => {
+    const start = dragStartRef.current
+    dragStartRef.current = null
+    setDragDy(null)
+    if (!start) {
+      return
+    }
+    if (start.moved) {
+      analysisPanel.dragSheet(event.clientY - start.y)
+    } else if (event.currentTarget.getAttribute('role') === 'button') {
+      analysisPanel.toggleSheetSize()
+    }
+  }
+  const handleHandleCancel = () => {
+    dragStartRef.current = null
+    setDragDy(null)
+  }
+
+  // On a phone the panel is a bottom sheet over the lower part of the
+  // canvas; the graph is fitted into the space above it (see App).
+  const sheetDragging = dragDy !== null
+  const sheetSx = {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 12,
+    boxSizing: 'border-box',
+    backgroundColor: theme.palette.background.paper,
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
+    width: '100%',
+    // While the half sheet is dragged up it grows with the finger.
+    height: analysisPanel.sheetSize === 'full'
+      ? 'calc(100% - 2.5rem)'
+      : (sheetDragging && dragDy < 0 ? `calc(50% + ${ -dragDy }px)` : '50%'),
+    maxHeight: 'calc(100% - 2.5rem)',
+    p: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    overflow: 'hidden',
+    boxShadow: analysisPanel.drawerOpen ? 12 : 0,
+    transform: analysisPanel.drawerOpen
+      ? `translateY(${ sheetDragging ? Math.max(dragDy, 0) : 0 }px)`
+      : 'translateY(100%)',
+    pointerEvents: analysisPanel.drawerOpen ? 'auto' : 'none',
+    transition: sheetDragging ? 'none' : theme.transitions.create(['transform', 'height', 'box-shadow'], {
+      duration: theme.transitions.duration.enteringScreen,
+    }),
+  }
+
   const panelWidth = useMemo(() => (
     analysisPanel.overlay
       ? `min(${ analysisPanel.drawerWidth }px, calc(100vw - 2rem))`
@@ -123,7 +207,7 @@ export const Drawer = ({ analysisPanel }) => {
         onClick={ analysisPanel.closeDrawer }
         aria-hidden="true"
         sx={{
-          display: analysisPanel.overlay && analysisPanel.drawerOpen ? 'block' : 'none',
+          display: analysisPanel.overlay && analysisPanel.drawerOpen && !sheet ? 'block' : 'none',
           position: 'absolute',
           inset: 0,
           zIndex: 2,
@@ -134,9 +218,16 @@ export const Drawer = ({ analysisPanel }) => {
       <CardContent
         component="aside"
         id="analysis-panel"
+        ref={ panelRef }
         aria-hidden={ !analysisPanel.drawerOpen }
         aria-labelledby="analysis-panel-title"
-        sx={{
+        onTransitionEnd={ event => {
+          if (sheet && onSheetSettled && event.target === event.currentTarget
+            && (event.propertyName === 'transform' || event.propertyName === 'height')) {
+            onSheetSettled()
+          }
+        } }
+        sx={ sheet ? sheetSx : {
           position: analysisPanel.overlay ? 'absolute' : 'relative',
           top: 0,
           right: 0,
@@ -160,7 +251,7 @@ export const Drawer = ({ analysisPanel }) => {
           transition: theme.transitions.create(['transform', 'width', 'opacity', 'border-color'], {
             duration: theme.transitions.duration.enteringScreen,
           }),
-        }}
+        } }
       >
         {
           analysisPanel.drawerOpen && !analysisPanel.overlay && (
@@ -186,27 +277,78 @@ export const Drawer = ({ analysisPanel }) => {
           )
         }
 
+        {
+          sheet && (
+            // Drag handle: drag up for full height, down for half height or
+            // to close; a tap switches between half and full height.
+            <Box
+              role="button"
+              tabIndex={ 0 }
+              aria-label={ analysisPanel.sheetSize === 'full' ? 'Shrink analysis panel' : 'Expand analysis panel' }
+              onPointerDown={ handleHandleDown }
+              onPointerMove={ handleHandleMove }
+              onPointerUp={ handleHandleUp }
+              onPointerCancel={ handleHandleCancel }
+              onKeyDown={ event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  analysisPanel.toggleSheetSize()
+                }
+              } }
+              sx={{
+                flexShrink: 0,
+                display: 'flex',
+                justifyContent: 'center',
+                pt: 1,
+                pb: 0.5,
+                cursor: 'grab',
+                touchAction: 'none',
+              }}
+            >
+              <Box sx={{ width: 40, height: 5, borderRadius: 3, backgroundColor: theme.palette.text.secondary, opacity: 0.6 }} />
+            </Box>
+          )
+        }
+
         <Stack
           direction="row"
           alignItems="center"
           justifyContent="space-between"
+          onPointerDown={ sheet ? handleHandleDown : undefined }
+          onPointerMove={ sheet ? handleHandleMove : undefined }
+          onPointerUp={ sheet ? handleHandleUp : undefined }
+          onPointerCancel={ sheet ? handleHandleCancel : undefined }
           sx={{
             px: 2,
-            py: 1.5,
+            py: sheet ? 0.5 : 1.5,
             borderBottom: `1px solid ${ theme.palette.divider }`,
             flexShrink: 0,
+            touchAction: sheet ? 'none' : undefined,
           }}
         >
-          <Typography id="analysis-panel-title" variant="h6" color="text.primary">
+          <Typography id="analysis-panel-title" variant={ sheet ? 'subtitle1' : 'h6' } color="text.primary">
             Analysis & tools
           </Typography>
-          <IconButton
-            size="small"
-            onClick={ analysisPanel.closeDrawer }
-            aria-label="Close analysis panel"
-          >
-            <CloseDrawerIcon fontSize="small" />
-          </IconButton>
+          <Stack direction="row" spacing={ 0.5 }>
+            {
+              sheet && (
+                <IconButton
+                  size="small"
+                  onClick={ analysisPanel.toggleSheetSize }
+                  aria-label={ analysisPanel.sheetSize === 'full' ? 'Shrink analysis panel' : 'Expand analysis panel' }
+                >
+                  { analysisPanel.sheetSize === 'full' ? <ShrinkSheetIcon fontSize="small" /> : <ExpandSheetIcon fontSize="small" /> }
+                </IconButton>
+              )
+            }
+            <IconButton
+              size="small"
+              onClick={ analysisPanel.closeDrawer }
+              aria-label="Close analysis panel"
+            >
+              <CloseDrawerIcon fontSize="small" />
+            </IconButton>
+          </Stack>
         </Stack>
 
         <Tabs
@@ -251,6 +393,12 @@ Drawer.propTypes = {
     drawerOpen: PropTypes.bool.isRequired,
     drawerWidth: PropTypes.number.isRequired,
     overlay: PropTypes.bool.isRequired,
+    phone: PropTypes.bool,
+    sheetSize: PropTypes.string,
+    dragSheet: PropTypes.func,
+    toggleSheetSize: PropTypes.func,
     setDrawerWidth: PropTypes.func.isRequired,
   }).isRequired,
+  panelRef: PropTypes.oneOfType([PropTypes.func, PropTypes.object]),
+  onSheetSettled: PropTypes.func,
 }
