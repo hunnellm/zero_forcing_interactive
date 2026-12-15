@@ -121,153 +121,201 @@ export const Colorbar = ({ barRef }) => {
     )
   }
 
+  const progress = (
+    <Stack spacing={ 1 } direction="row" alignItems="center">
+      <Box sx={{ width: compact ? '24px' : '35px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        {
+          forcing.complete && graph.nodes.length > 0 ? (
+            <Tooltip title="All Nodes are Colored!" placement="bottom">
+              <CheckIcon sx={{ color: theme.palette.text.primary }} fontSize={ compact ? 'small' : 'medium' } />
+            </Tooltip>
+          ) : <CircleIcon sx={{ color: theme.palette.text.secondary }} fontSize="small" />
+        }
+      </Box>
+      <Typography
+        component={ Stack }
+        justifyContent="center"
+        color="text.primary"
+        variant={ compact ? 'body2' : 'body1' }
+        noWrap={ compact }
+      >
+        {
+          compact
+            ? `${ graph.coloredNodes.size } of ${ graph.nodes.length } colored`
+            : `${ graph.coloredNodes.size } of ${ graph.nodes.length } colored nodes`
+        }
+      </Typography>
+    </Stack>
+  )
+
+  // On a phone the description under the field is left out; it would take
+  // three lines of a small screen.
+  const variantField = (
+    <TextField
+      select
+      label="Variant"
+      size="small"
+      value={ forcing.variantId }
+      onChange={ event => forcing.setVariantId(event.target.value) }
+      helperText={ compact ? undefined : forcing.variant.description }
+      FormHelperTextProps={{ sx: { maxWidth: 260 } }}
+      sx={ compact ? { flex: 1, minWidth: 0 } : { minWidth: 230 } }
+    >
+      {
+        forcing.variants.map(variant => (
+          <MenuItem key={ variant.id } value={ variant.id }>{ variant.label }</MenuItem>
+        ))
+      }
+    </TextField>
+  )
+
+  const controls = (
+    <Stack spacing={ compact ? 0.5 : 2 } direction="row" alignItems={ compact ? 'center' : undefined }>
+      <Tooltip title="Reset Coloring" placement="top">
+        <Stack justifyContent="center">
+          <IconButton
+            color="primary"
+            size="small"
+            onClick={ graph.uncolorAllNodes }
+            disabled={ graph.coloredNodes.size === 0 }
+            aria-label="Reset coloring"
+          ><ResetIcon fontSize="small" /></IconButton>
+        </Stack>
+      </Tooltip>
+      <Tooltip title="Step Back" placement="top">
+        <Stack justifyContent="center">
+          <IconButton
+            color="primary"
+            size="small"
+            onClick={ stepBack }
+            disabled={ !canStepBack }
+            aria-label="Step back"
+          ><StepBackIcon fontSize="small" /></IconButton>
+        </Stack>
+      </Tooltip>
+      <Tooltip
+        title={ forcing.playing
+          ? 'Pause'
+          : (forcing.choosesForces ? 'Play an order of forces that colors every vertex' : 'Play to the end') }
+        placement="top"
+      >
+        <Stack justifyContent="center">
+          <IconButton
+            color="primary"
+            size="small"
+            onClick={ forcing.playing ? forcing.pause : forcing.play }
+            disabled={ !forcing.playing && forcing.complete }
+            aria-label={ forcing.playing ? 'Pause' : 'Play' }
+          >{ forcing.playing ? <PauseIcon fontSize="small" /> : <PlayIcon fontSize="small" /> }</IconButton>
+        </Stack>
+      </Tooltip>
+      <Tooltip
+        title={ forcing.choosesForces ? 'Choose a force to perform' : 'Apply Coloring Rule' }
+        placement="top"
+      >
+        <span>
+          <Button
+            variant="contained"
+            color="primary"
+            endIcon={ <StepIcon /> }
+            onClick={ handleStep }
+            disabled={ forcing.playing || (forcing.choosesForces && forcing.availableForces.length === 0) }
+            sx={{ padding: compact ? '0.4rem 0.9rem' : '1rem' }}
+          >Step</Button>
+        </span>
+      </Tooltip>
+      <Menu
+        anchorEl={ forceMenuAnchor }
+        open={ Boolean(forceMenuAnchor) }
+        onClose={ () => setForceMenuAnchor(null) }
+      >
+        {
+          forcing.availableForces.map(force => (
+            <MenuItem
+              key={ formatForce(force) }
+              onClick={ () => {
+                setForceMenuAnchor(null)
+                forcing.chooseForce(force)
+              } }
+            >
+              { formatForce(force) }
+              { weightOf(force[0]) && (
+                <Typography component="span" variant="body2" color="text.secondary" sx={{ ml: 1 }}>
+                  (gives weight { Number(weightOf(force[0])) - 1 })
+                </Typography>
+              ) }
+            </MenuItem>
+          ))
+        }
+      </Menu>
+    </Stack>
+  )
+
+  const status = statusLine && (
+    <Typography
+      variant={ compact ? 'caption' : 'body2' }
+      color={ forcing.playMessage ? 'warning.main' : 'text.secondary' }
+    >
+      { statusLine }
+    </Typography>
+  )
+
   return (
     <Box ref={ barRef } sx={{
       position: 'absolute',
       boxSizing: 'border-box',
       backgroundColor: theme.palette.background.paper,
       transition: 'filter 250ms',
-      filter: 'opacity(0.8)',
+      // A phone has no hover to bring the bar to full strength.
+      filter: compact ? 'none' : 'opacity(0.8)',
       '&:hover': {
         filter: 'opacity(1.0)',
       },
-      padding: theme.spacing(2),
+      padding: compact ? theme.spacing(1, 1.5) : theme.spacing(2),
       zIndex: 9,
       display: 'flex',
       alignItems: 'stretch',
       ...conditionalStyles,
     }}>
-      <Stack spacing={ 1 } sx={{ width: '100%' }}>
-        <Stack
-          spacing={ 1.5 }
-          sx={{ width: '100%' }}
-          direction={ compact ? 'column' : 'row' }
-          justifyContent="space-between"
-          alignItems={ compact ? 'stretch' : 'center' }
-        >
-          <Stack spacing={ 1 } direction="row" alignItems="center">
-            <Box sx={{ width: '35px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              {
-                forcing.complete && graph.nodes.length > 0 ? (
-                  <Tooltip title="All Nodes are Colored!" placement="bottom">
-                    <CheckIcon sx={{ color: theme.palette.text.primary }} fontSize="medium" />
-                  </Tooltip>
-                ) : <CircleIcon sx={{ color: theme.palette.text.secondary }} fontSize="small" />
-              }
-            </Box>
-            <Typography component={ Stack } justifyContent="center" color="text.primary">
-              { graph.coloredNodes.size } of { graph.nodes.length } colored nodes
-            </Typography>
+      {
+        compact ? (
+          // Two rows on a phone: the variant, then progress beside the
+          // step controls.
+          <Stack spacing={ 1 } sx={{ width: '100%' }}>
+            <Stack spacing={ 1 } direction="row" alignItems="flex-start">
+              { variantField }
+              <ParamInputs forcing={ forcing } />
+            </Stack>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={ 1 }>
+              { progress }
+              { controls }
+            </Stack>
+            { status }
           </Stack>
+        ) : (
+          <Stack spacing={ 1 } sx={{ width: '100%' }}>
+            <Stack
+              spacing={ 1.5 }
+              sx={{ width: '100%' }}
+              direction="row"
+              justifyContent="space-between"
+              alignItems="center"
+            >
+              { progress }
 
-          <Stack spacing={ 1.5 } direction="row" alignItems="center" flexWrap="wrap">
-            {/* The description sits under the field, not in a tooltip, so it
-                never covers the open menu. */}
-            <TextField
-              select
-              label="Variant"
-              size="small"
-              value={ forcing.variantId }
-              onChange={ event => forcing.setVariantId(event.target.value) }
-              helperText={ forcing.variant.description }
-              FormHelperTextProps={{ sx: { maxWidth: 260 } }}
-              sx={{ minWidth: 230 }}
-            >
-              {
-                forcing.variants.map(variant => (
-                  <MenuItem key={ variant.id } value={ variant.id }>{ variant.label }</MenuItem>
-                ))
-              }
-            </TextField>
-            <ParamInputs forcing={ forcing } />
-          </Stack>
+              <Stack spacing={ 1.5 } direction="row" alignItems="center" flexWrap="wrap">
+                {/* The description sits under the field, not in a tooltip, so it
+                    never covers the open menu. */}
+                { variantField }
+                <ParamInputs forcing={ forcing } />
+              </Stack>
 
-          <Stack spacing={ 2 } direction="row">
-            <Tooltip title="Reset Coloring" placement="top">
-              <Stack justifyContent="center">
-                <IconButton
-                  color="primary"
-                  size="small"
-                  onClick={ graph.uncolorAllNodes }
-                  disabled={ graph.coloredNodes.size === 0 }
-                ><ResetIcon fontSize="small" /></IconButton>
-              </Stack>
-            </Tooltip>
-            <Tooltip title="Step Back" placement="top">
-              <Stack justifyContent="center">
-                <IconButton
-                  color="primary"
-                  size="small"
-                  onClick={ stepBack }
-                  disabled={ !canStepBack }
-                ><StepBackIcon fontSize="small" /></IconButton>
-              </Stack>
-            </Tooltip>
-            <Tooltip
-              title={ forcing.playing
-                ? 'Pause'
-                : (forcing.choosesForces ? 'Play an order of forces that colors every vertex' : 'Play to the end') }
-              placement="top"
-            >
-              <Stack justifyContent="center">
-                <IconButton
-                  color="primary"
-                  size="small"
-                  onClick={ forcing.playing ? forcing.pause : forcing.play }
-                  disabled={ !forcing.playing && forcing.complete }
-                  aria-label={ forcing.playing ? 'Pause' : 'Play' }
-                >{ forcing.playing ? <PauseIcon fontSize="small" /> : <PlayIcon fontSize="small" /> }</IconButton>
-              </Stack>
-            </Tooltip>
-            <Tooltip
-              title={ forcing.choosesForces ? 'Choose a force to perform' : 'Apply Coloring Rule' }
-              placement="top"
-            >
-              <span>
-                <Button
-                  variant="contained"
-                  color="primary"
-                  endIcon={ <StepIcon /> }
-                  onClick={ handleStep }
-                  disabled={ forcing.playing || (forcing.choosesForces && forcing.availableForces.length === 0) }
-                  sx={{ padding: '1rem' }}
-                >Step</Button>
-              </span>
-            </Tooltip>
-            <Menu
-              anchorEl={ forceMenuAnchor }
-              open={ Boolean(forceMenuAnchor) }
-              onClose={ () => setForceMenuAnchor(null) }
-            >
-              {
-                forcing.availableForces.map(force => (
-                  <MenuItem
-                    key={ formatForce(force) }
-                    onClick={ () => {
-                      setForceMenuAnchor(null)
-                      forcing.chooseForce(force)
-                    } }
-                  >
-                    { formatForce(force) }
-                    { weightOf(force[0]) && (
-                      <Typography component="span" variant="body2" color="text.secondary" sx={{ ml: 1 }}>
-                        (gives weight { Number(weightOf(force[0])) - 1 })
-                      </Typography>
-                    ) }
-                  </MenuItem>
-                ))
-              }
-            </Menu>
+              { controls }
+            </Stack>
+            { status }
           </Stack>
-        </Stack>
-        {
-          statusLine && (
-            <Typography variant="body2" color={ forcing.playMessage ? 'warning.main' : 'text.secondary' }>
-              { statusLine }
-            </Typography>
-          )
-        }
-      </Stack>
+        )
+      }
     </Box>
   )
 }

@@ -99,5 +99,22 @@ assert.strictEqual(
   null,
   'Clicking the expanded card again should collapse it',
 )
+assert.strictEqual(panelState.isPhoneViewport(390), true, 'A 390px viewport is a phone')
+assert.strictEqual(panelState.isPhoneViewport(600), false, 'A 600px viewport is not a phone')
+assert.strictEqual(
+  panelState.getInitialDrawerOpen(390, true),
+  false,
+  'On a phone the panel should start closed even when it was left open',
+)
+assert.strictEqual(
+  panelState.getInitialDrawerOpen(1280, true),
+  true,
+  'On a desktop the panel should start in its stored state',
+)
+assert.strictEqual(
+  panelState.getInitialDrawerOpen(1280, false),
+  false,
+  'On a desktop a closed panel should stay closed',
+)
 
 console.log('analysis panel state tests passed')
