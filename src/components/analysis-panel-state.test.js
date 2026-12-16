@@ -117,4 +117,11 @@ assert.strictEqual(
   'On a desktop a closed panel should stay closed',
 )
 
+const { HALF, FULL } = panelState.SHEET_SIZES
+assert.deepStrictEqual(panelState.getSheetStateAfterDrag(HALF, -60), { open: true, size: FULL }, 'Dragging the half sheet up opens it to full height')
+assert.deepStrictEqual(panelState.getSheetStateAfterDrag(FULL, 60), { open: true, size: HALF }, 'Dragging the full sheet down brings it to half height')
+assert.deepStrictEqual(panelState.getSheetStateAfterDrag(HALF, 60), { open: false, size: HALF }, 'Dragging the half sheet down closes it')
+assert.deepStrictEqual(panelState.getSheetStateAfterDrag(FULL, -10), { open: true, size: FULL }, 'A short drag leaves the full sheet where it was')
+assert.deepStrictEqual(panelState.getSheetStateAfterDrag(HALF, 20), { open: true, size: HALF }, 'A short drag leaves the half sheet where it was')
+
 console.log('analysis panel state tests passed')
